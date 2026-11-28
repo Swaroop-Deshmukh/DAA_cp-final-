@@ -230,47 +230,75 @@ export const GraphVisualizer = {
     this.updateDijkstraHud(currentStep);
   },
 
+  normKey(fromName, toName, isReverse, label) {
+    const cleanLabel = (label || '').replace(/\s*\[Residual[^\]]*\]/i, '').trim();
+    return `${fromName}->${toName}:${isReverse ? 'rev' : 'fwd'}:${cleanLabel}`;
+  },
+
   computeStateAtStep(targetIndex) {
-    // 1. Clone initial edges
+    // 1. Clone initial edges with zero initial flow for authentic intermediate playback
     const edgeMap = new Map();
     this.initialEdges.forEach(e => {
-      const key = `${e.fromName}->${e.toName}:${e.isReverse ? 'rev' : 'fwd'}:${e.label}`;
+      const key = this.normKey(e.fromName, e.toName, e.isReverse, e.label);
       edgeMap.set(key, {
         ...e,
-        currentFlow: e.flow,
-        currentResidual: e.residualCapacity,
-        status: 'NORMAL'
+        currentFlow: 0,
+        currentResidual: e.capacity,
+        status: 'NORMAL',
+        isBottleneck: false
       });
     });
 
     // 2. Play edge updates forward from step 0 to targetIndex
-    for (let i = 0; i <= targetIndex && i < this.steps.length; ++i) {
-      const st = this.steps[i];
-      if (st.edgeUpdates && Array.isArray(st.edgeUpdates)) {
-        st.edgeUpdates.forEach(up => {
-          const key = `${up.fromName}->${up.toName}:${up.isReverse ? 'rev' : 'fwd'}:${up.label}`;
-          if (edgeMap.has(key)) {
-            const edge = edgeMap.get(key);
-            edge.currentFlow = up.newFlow;
-            edge.currentResidual = up.newResidual;
-            edge.reducedCost = up.reducedCost;
-          }
-        });
+    if (targetIndex > 0) {
+      for (let i = 0; i <= targetIndex && i < this.steps.length; ++i) {
+        const st = this.steps[i];
+        if (st.edgeUpdates && Array.isArray(st.edgeUpdates)) {
+          st.edgeUpdates.forEach(up => {
+            const key = this.normKey(up.fromName, up.toName, up.isReverse, up.label);
+            if (edgeMap.has(key)) {
+              const edge = edgeMap.get(key);
+              edge.currentFlow = up.newFlow;
+              edge.currentResidual = up.newResidual;
+              edge.reducedCost = up.reducedCost;
+            }
+          });
+        }
       }
     }
 
     // 3. Mark active augmenting path or candidate paths for current step
     const currentStep = this.steps[targetIndex];
     if (currentStep) {
+      const isAugment = currentStep.phase && currentStep.phase.includes('AUGMENT');
+      const isSearch = currentStep.phase && currentStep.phase.includes('SEARCH');
       const pathNodeNames = currentStep.pathNodeNames || [];
+      const bottleneckFlow = currentStep.bottleneckFlow || 0;
+
       if (pathNodeNames.length >= 2) {
+        let bottleneckFound = false;
+
         for (let j = 0; j < pathNodeNames.length - 1; ++j) {
           const u = pathNodeNames[j];
           const v = pathNodeNames[j + 1];
-          // Find matching edge
+
+          // Find forward matching edge
           edgeMap.forEach(e => {
             if (e.fromName === u && e.toName === v && !e.isReverse) {
-              e.status = 'SELECTED';
+              if (isAugment) {
+                // If residual capacity on this arc reached 0 after augmentation, it's a bottleneck!
+                if (!bottleneckFound && (e.currentResidual <= 0 || (bottleneckFlow > 0 && e.capacity - e.currentFlow < bottleneckFlow))) {
+                  e.status = 'BOTTLENECK';
+                  e.isBottleneck = true;
+                  bottleneckFound = true;
+                } else {
+                  e.status = 'SELECTED';
+                }
+              } else if (isSearch) {
+                e.status = 'SEARCH_PATH';
+              } else {
+                e.status = 'SELECTED';
+              }
             }
           });
         }
@@ -284,7 +312,7 @@ export const GraphVisualizer = {
             const u = names[k];
             const v = names[k + 1];
             edgeMap.forEach(e => {
-              if (e.fromName === u && e.toName === v && !e.isReverse && e.status !== 'SELECTED') {
+              if (e.fromName === u && e.toName === v && !e.isReverse && e.status !== 'SELECTED' && e.status !== 'BOTTLENECK') {
                 if (cand.status === 'EXCLUDED_CAPACITY') e.status = 'SATURATED';
                 else if (cand.status === 'EXCLUDED_OUTAGE') e.status = 'UNAVAILABLE';
                 else e.status = 'CANDIDATE';
@@ -294,8 +322,8 @@ export const GraphVisualizer = {
         });
       }
 
-      // Region Candidate Highlighting
-      if (this.highlightedRegion) {
+      // Region Candidate Highlighting (when user focuses on candidate route)
+      if (this.highlightedRegion && !isAugment && !isSearch) {
         edgeMap.forEach(e => {
           if (e.fromName === this.highlightedRegion && !e.isReverse && e.status === 'NORMAL') {
             e.status = 'REGION_CANDIDATE';
@@ -383,6 +411,31 @@ export const GraphVisualizer = {
       </defs>
     `;
 
+    // Parse potentials and shifts for node rendering
+    const potentialsMap = new Map();
+    if (currentStep && currentStep.details && currentStep.details.node_potentials) {
+      const parts = currentStep.details.node_potentials.split(' ');
+      parts.forEach(p => {
+        const eqIdx = p.indexOf('=');
+        if (eqIdx > 0) {
+          const k = p.substring(0, eqIdx).trim();
+          const v = p.substring(eqIdx + 1).trim();
+          if (k && v !== undefined) potentialsMap.set(k, v);
+        }
+      });
+    }
+
+    const shiftedNodesSet = new Set();
+    if (currentStep && currentStep.details && currentStep.details.potential_shifts) {
+      const shifts = currentStep.details.potential_shifts.split(';');
+      shifts.forEach(s => {
+        const colonIdx = s.indexOf(':');
+        if (colonIdx > 0) {
+          shiftedNodesSet.add(s.substring(0, colonIdx).trim());
+        }
+      });
+    }
+
     // Group with Pan & Zoom transform
     let html = `${defs}<g id="graphMainGroup" transform="translate(${this.panX}, ${this.panY}) scale(${this.zoom})">`;
 
@@ -423,12 +476,12 @@ export const GraphVisualizer = {
       html += '</g>';
     }
 
-    // 3. Draw Nodes
+    // 3. Draw Nodes with Potentials
     html += '<g class="graph-nodes-layer">';
     state.nodes.forEach(node => {
       const pos = this.nodePositions[node.name];
       if (!pos) return;
-      html += this.renderNodeSvg(node, pos);
+      html += this.renderNodeSvg(node, pos, potentialsMap, shiftedNodesSet);
     });
     html += '</g>';
 
@@ -472,7 +525,18 @@ export const GraphVisualizer = {
     let marker = 'url(#arrow-default)';
     let filter = '';
 
-    if (edge.status === 'ACTIVE_CANDIDATE') {
+    if (edge.status === 'BOTTLENECK' || edge.isBottleneck) {
+      stroke = '#f59e0b';
+      strokeWidth = 4.2;
+      marker = 'url(#arrow-candidate)';
+      filter = 'filter="url(#glow-amber)"';
+    } else if (edge.status === 'SEARCH_PATH') {
+      stroke = '#818cf8';
+      strokeWidth = 3;
+      strokeDash = '6,3';
+      marker = 'url(#arrow-active)';
+      filter = 'filter="url(#glow-purple)"';
+    } else if (edge.status === 'ACTIVE_CANDIDATE') {
       const isWinner = (edge.currentFlow > 0);
       stroke = isWinner ? '#10b981' : (edge.toName.includes('Origin') ? '#ef4444' : '#f59e0b');
       strokeWidth = 3.6;
@@ -525,21 +589,32 @@ export const GraphVisualizer = {
       const midY = 0.125 * p1.y + 0.375 * cy1 + 0.375 * cy2 + 0.125 * p2.y;
 
       let displayText = '';
-      if (isRev) {
-        displayText = `r_rev: ${Math.round(edge.currentResidual)}`;
-      } else if (edge.capacity > 0) {
-        displayText = `${Math.round(edge.currentFlow)}/${Math.round(edge.capacity)}`;
-      }
-
-      if (displayText) {
+      if (edge.isBottleneck) {
         labelHtml = `
-          <g class="graph-edge-label" transform="translate(${midX}, ${midY - 4})">
-            <rect x="-30" y="-8" width="60" height="15" rx="3" fill="#111624" stroke="${isSelected ? '#10b981' : '#1e293b'}" stroke-width="0.8" opacity="0.95" />
-            <text text-anchor="middle" y="3" fill="${isSelected ? '#10b981' : (isRev ? '#c084fc' : '#94a3b8')}" font-size="8.5" font-family="var(--font-mono)">
-              ${displayText}
+          <g class="graph-edge-label" transform="translate(${midX}, ${midY - 6})">
+            <rect x="-44" y="-9" width="88" height="17" rx="3" fill="#1c1404" stroke="#f59e0b" stroke-width="1.2" opacity="0.98" />
+            <text text-anchor="middle" y="3" fill="#f59e0b" font-size="8.5" font-weight="700" font-family="var(--font-mono)">
+              &Delta;f BOTTLENECK (${Math.round(edge.currentFlow)})
             </text>
           </g>
         `;
+      } else {
+        if (isRev) {
+          displayText = `c_rev: ${Math.round(edge.currentResidual)}`;
+        } else if (edge.capacity > 0) {
+          displayText = `${Math.round(edge.currentFlow)}/${Math.round(edge.capacity)}`;
+        }
+
+        if (displayText) {
+          labelHtml = `
+            <g class="graph-edge-label" transform="translate(${midX}, ${midY - 4})">
+              <rect x="-32" y="-8" width="64" height="15" rx="3" fill="#111624" stroke="${isSelected ? '#10b981' : (edge.status === 'SEARCH_PATH' ? '#818cf8' : '#1e293b')}" stroke-width="0.8" opacity="0.95" />
+              <text text-anchor="middle" y="3" fill="${isSelected ? '#10b981' : (edge.status === 'SEARCH_PATH' ? '#c7d2fe' : (isRev ? '#c084fc' : '#94a3b8'))}" font-size="8.5" font-family="var(--font-mono)">
+                ${displayText}
+              </text>
+            </g>
+          `;
+        }
       }
     }
 
@@ -585,37 +660,37 @@ export const GraphVisualizer = {
     return particlesSvg;
   },
 
-  renderNodeSvg(node, pos) {
+  renderNodeSvg(node, pos, potentialsMap = null, shiftedNodesSet = null) {
     const isSelected = this.selectedElement && this.selectedElement.type === 'node' && this.selectedElement.data.name === node.name;
     const type = pos.type;
+    const isShifted = shiftedNodesSet && shiftedNodesSet.has(node.name);
 
     let shapeHtml = '';
     let mainColor = '#3b82f6';
-    let filter = '';
 
     if (type === 'SOURCE') {
       mainColor = '#3b82f6';
       shapeHtml = `
-        <circle cx="${pos.x}" cy="${pos.y}" r="20" fill="#1e293b" stroke="${mainColor}" stroke-width="2" />
+        <circle cx="${pos.x}" cy="${pos.y}" r="22" fill="#1e293b" stroke="${mainColor}" stroke-width="2.2" />
         <text x="${pos.x}" y="${pos.y + 5}" text-anchor="middle" font-size="13" font-weight="700" fill="#e2e8f0" font-family="var(--font-mono)">S</text>
       `;
     } else if (type === 'SINK') {
       mainColor = '#10b981';
       shapeHtml = `
-        <circle cx="${pos.x}" cy="${pos.y}" r="20" fill="#064e3b" stroke="${mainColor}" stroke-width="2" />
+        <circle cx="${pos.x}" cy="${pos.y}" r="22" fill="#064e3b" stroke="${mainColor}" stroke-width="2.2" />
         <text x="${pos.x}" y="${pos.y + 5}" text-anchor="middle" font-size="13" font-weight="700" fill="#ecfdf5" font-family="var(--font-mono)">T</text>
       `;
     } else if (type === 'ORIGIN') {
       mainColor = '#ef4444';
       shapeHtml = `
-        <rect x="${pos.x - 34}" y="${pos.y - 19}" width="68" height="38" rx="6" fill="#450a0a" stroke="${mainColor}" stroke-width="1.8" />
+        <rect x="${pos.x - 36}" y="${pos.y - 19}" width="72" height="38" rx="6" fill="#450a0a" stroke="${mainColor}" stroke-width="1.8" />
         <text x="${pos.x}" y="${pos.y - 2}" text-anchor="middle" font-size="10" font-weight="700" fill="#fee2e2">ORIGIN</text>
         <text x="${pos.x}" y="${pos.y + 11}" text-anchor="middle" font-size="8.5" fill="#f87171" font-family="var(--font-mono)">Fallback</text>
       `;
     } else if (type === 'REGION') {
       mainColor = '#6366f1';
       shapeHtml = `
-        <rect x="${pos.x - 36}" y="${pos.y - 18}" width="72" height="36" rx="5" fill="#1e1b4b" stroke="${mainColor}" stroke-width="1.8" />
+        <rect x="${pos.x - 38}" y="${pos.y - 18}" width="76" height="36" rx="5" fill="#1e1b4b" stroke="${mainColor}" stroke-width="1.8" />
         <text x="${pos.x}" y="${pos.y - 1}" text-anchor="middle" font-size="10" font-weight="700" fill="#e0e7ff">${node.name}</text>
         <text x="${pos.x}" y="${pos.y + 11}" text-anchor="middle" font-size="8" fill="#a5b4fc" font-family="var(--font-mono)">${Math.round(node.outflow)} req/s</text>
       `;
@@ -623,23 +698,40 @@ export const GraphVisualizer = {
       mainColor = '#10b981';
       const shortName = node.name.replace(' Server', '');
       shapeHtml = `
-        <rect x="${pos.x - 42}" y="${pos.y - 19}" width="84" height="38" rx="6" fill="#0f172a" stroke="${mainColor}" stroke-width="1.8" />
-        <circle cx="${pos.x - 28}" cy="${pos.y - 4}" r="3" fill="#10b981" />
+        <rect x="${pos.x - 44}" y="${pos.y - 19}" width="88" height="38" rx="6" fill="#0f172a" stroke="${mainColor}" stroke-width="1.8" />
+        <circle cx="${pos.x - 30}" cy="${pos.y - 4}" r="3" fill="#10b981" />
         <text x="${pos.x + 4}" y="${pos.y - 1}" text-anchor="middle" font-size="10" font-weight="700" fill="#f8fafc">${shortName} POP</text>
         <text x="${pos.x}" y="${pos.y + 12}" text-anchor="middle" font-size="8" fill="#94a3b8" font-family="var(--font-mono)">Flow: ${Math.round(node.inflow)}</text>
       `;
     }
 
-    // Node selection halo
+    // Node potential badge
+    let potentialBadge = '';
+    const potVal = potentialsMap ? potentialsMap.get(node.name) : null;
+    if (potVal !== undefined && potVal !== null) {
+      potentialBadge = `
+        <g transform="translate(${pos.x}, ${pos.y + 25})" style="pointer-events:none;">
+          <rect x="-24" y="-7" width="48" height="14" rx="3" fill="#0c0a22" stroke="${isShifted ? '#c084fc' : 'rgba(168,85,247,0.45)'}" stroke-width="${isShifted ? '1.5' : '0.8'}" />
+          <text x="0" y="3.5" text-anchor="middle" font-size="8.5" fill="${isShifted ? '#f0abfc' : '#c084fc'}" font-family="var(--font-mono)" font-weight="${isShifted ? '700' : '400'}">
+            &pi;: ${potVal}
+          </text>
+        </g>
+      `;
+    }
+
+    // Selection or Potential Shift Halo
     let haloHtml = '';
     if (isSelected) {
       haloHtml = `<circle cx="${pos.x}" cy="${pos.y}" r="38" fill="none" stroke="#10b981" stroke-width="2" stroke-dasharray="4,4" />`;
+    } else if (isShifted) {
+      haloHtml = `<circle cx="${pos.x}" cy="${pos.y}" r="34" fill="none" stroke="#c084fc" stroke-width="2" stroke-dasharray="4,3" filter="url(#glow-purple)" />`;
     }
 
     return `
       <g class="graph-node-group" data-node-name="${node.name}" style="cursor:pointer;">
         ${haloHtml}
         ${shapeHtml}
+        ${potentialBadge}
       </g>
     `;
   },
@@ -818,23 +910,88 @@ export const GraphVisualizer = {
       return;
     }
 
-    const hasAugment = currentStep.bottleneckFlow > 0 && currentStep.pathNodeNames && currentStep.pathNodeNames.length >= 2;
+    const phase = currentStep.phase || '';
 
-    if (hasAugment) {
-      const pathStr = currentStep.pathNodeNames.join(' &rarr; ');
-      const bottleneck = Math.round(currentStep.bottleneckFlow).toLocaleString();
+    if (phase.includes('INIT')) {
+      hud.innerHTML = `
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="badge badge-blue" style="font-size:0.65rem;">INITIAL RESIDUAL GRAPH</span>
+          <span style="font-family:var(--font-mono); font-size:0.8rem; font-weight:700; color:var(--text-primary);">Zero flow assigned &bull; Layered topology ready for Dijkstra iterations</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:16px; font-size:0.75rem;">
+          <span style="color:var(--text-secondary);">Nodes: <strong style="color:var(--accent-blue); font-family:var(--font-mono);">12</strong></span>
+          <span style="color:var(--text-secondary);">Residual Arcs: <strong style="color:var(--accent-blue); font-family:var(--font-mono);">34</strong></span>
+          <span style="color:var(--text-secondary);">Target Flow: <strong style="color:var(--accent-emerald); font-family:var(--font-mono);">${currentStep.details?.target_flow || '12,000 req/s'}</strong></span>
+        </div>
+      `;
+      hud.style.display = 'flex';
+    } else if (phase.includes('TERMINATION')) {
+      hud.innerHTML = `
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="badge badge-emerald" style="font-size:0.65rem;">MCMF CONVERGENCE</span>
+          <span style="font-family:var(--font-mono); font-size:0.8rem; font-weight:700; color:var(--text-primary);">Target Traffic Satisfied &bull; Minimum-Cost Maximum-Flow — Global Minimum-Cost Solution</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:16px; font-size:0.75rem;">
+          <span style="color:var(--text-secondary);">Delivered: <strong style="color:var(--accent-emerald); font-family:var(--font-mono);">${currentStep.details?.total_flow_delivered || '100%'}</strong></span>
+          <span style="color:var(--text-secondary);">Min Cost: <strong style="color:var(--accent-blue); font-family:var(--font-mono);">${(currentStep.details?.total_continuous_cost || '0.00 pts').replace('$', '') + (currentStep.details?.total_continuous_cost?.includes('pts') ? '' : ' pts')}</strong></span>
+          <span style="color:var(--text-secondary);">Augmentations: <strong style="color:var(--text-primary); font-family:var(--font-mono);">${currentStep.details?.total_iterations || '13'}</strong></span>
+        </div>
+      `;
+      hud.style.display = 'flex';
+    } else if (phase.includes('SEARCH')) {
+      const shortestPath = currentStep.details?.shortest_path || currentStep.pathNodeNames?.join(' &rarr; ') || 'Dijkstra Priority Queue Search';
+      hud.innerHTML = `
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="badge badge-blue" style="font-size:0.65rem;">DIJKSTRA SHORTEST PATH</span>
+          <span style="font-family:var(--font-mono); font-size:0.8rem; font-weight:700; color:var(--text-primary);">${shortestPath}</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:16px; font-size:0.75rem;">
+          <span style="color:var(--text-secondary);">
+            Reduced Dist to Sink: <strong style="color:var(--accent-blue); font-family:var(--font-mono);">${currentStep.details?.reduced_distance_sink || 0}</strong>
+          </span>
+          <span style="color:var(--text-secondary);">
+            Relaxations: <strong style="color:var(--text-primary); font-family:var(--font-mono);">${currentStep.details?.total_relaxations_evaluated || 0} evaluated</strong>
+          </span>
+          <span style="color:var(--text-secondary);">
+            Bottleneck Cap: <strong style="color:#f59e0b; font-family:var(--font-mono);">${currentStep.details?.bottleneck_capacity || 'N/A'}</strong>
+          </span>
+        </div>
+      `;
+      hud.style.display = 'flex';
+    } else if (phase.includes('POTENTIAL')) {
+      hud.innerHTML = `
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="badge badge-amber" style="font-size:0.65rem;">JOHNSON POTENTIALS</span>
+          <span style="font-family:var(--font-mono); font-size:0.8rem; font-weight:700; color:var(--text-primary);">&pi;'(v) &larr; &pi;(v) + dist(v) &bull; Reduced Cost Feasibility Guaranteed</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:16px; font-size:0.75rem;">
+          <span style="color:var(--text-secondary);">
+            Sink Shift: <strong style="color:var(--accent-amber); font-family:var(--font-mono);">${currentStep.details?.dist_sink || 0}</strong>
+          </span>
+          <span style="color:var(--text-secondary);">
+            Triangle Invariant: <strong style="color:var(--accent-emerald); font-family:var(--font-mono);">ĉ(u,v) &ge; 0 Maintained</strong>
+          </span>
+        </div>
+      `;
+      hud.style.display = 'flex';
+    } else if (phase.includes('AUGMENT')) {
+      const pathStr = currentStep.pathNodeNames ? currentStep.pathNodeNames.join(' &rarr; ') : 'Augmenting Path';
+      const bottleneck = Math.round(currentStep.bottleneckFlow || 0).toLocaleString();
 
       hud.innerHTML = `
         <div style="display:flex; align-items:center; gap:8px;">
           <span class="badge badge-emerald" style="font-size:0.65rem;">AUGMENTING PATH</span>
           <span style="font-family:var(--font-mono); font-size:0.8rem; font-weight:700; color:var(--text-primary);">${pathStr}</span>
         </div>
-        <div style="display:flex; align-items:center; gap:16px;">
-          <span style="font-size:0.75rem; color:var(--text-secondary);">
-            Bottleneck Flow <strong style="color:var(--accent-blue);">&Delta;f: ${bottleneck} req/s</strong>
+        <div style="display:flex; align-items:center; gap:16px; font-size:0.75rem;">
+          <span style="color:var(--text-secondary);">
+            Bottleneck <strong style="color:#f59e0b; font-family:var(--font-mono);">&Delta;f: ${bottleneck} req/s</strong>
           </span>
-          <span style="font-size:0.75rem; color:var(--text-secondary);">
-            Action: <strong style="color:var(--accent-emerald);">${currentStep.action || 'Push Flow'}</strong>
+          <span style="color:var(--text-secondary);">
+            Cumulative Flow: <strong style="color:var(--accent-emerald); font-family:var(--font-mono);">${Math.round(currentStep.cumulativeFlow || 0).toLocaleString()} req/s</strong>
+          </span>
+          <span style="color:var(--text-secondary);">
+            Path Cost: <strong style="color:var(--accent-blue); font-family:var(--font-mono);">${currentStep.details?.path_true_unit_cost || '$' + (currentStep.pathCost || 0).toFixed(2)}</strong>
           </span>
         </div>
       `;

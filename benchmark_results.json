@@ -12,7 +12,7 @@
       "totalRoutingCost": 393337.50,
       "averageRoutingCostPerReq": 32.78,
       "averageLatencyMs": 20.69,
-      "executionTimeMicroseconds": 25,
+      "executionTimeMicroseconds": 57,
       "serverUtilPct": {"Bangalore Server": 60.00, "Delhi Server": 66.67, "Mumbai Server": 50.00, "Pune Server": 60.00},
       "serverLoads": {"Bangalore Server": 3000.00, "Delhi Server": 3000.00, "Mumbai Server": 3000.00, "Pune Server": 3000.00}
     },
@@ -26,7 +26,7 @@
       "totalRoutingCost": 194575.00,
       "averageRoutingCostPerReq": 16.21,
       "averageLatencyMs": 6.12,
-      "executionTimeMicroseconds": 20,
+      "executionTimeMicroseconds": 40,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 58.33, "Pune Server": 50.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 3500.00, "Pune Server": 2500.00}
     },
@@ -40,7 +40,7 @@
       "totalRoutingCost": 194575.00,
       "averageRoutingCostPerReq": 16.21,
       "averageLatencyMs": 6.12,
-      "executionTimeMicroseconds": 17,
+      "executionTimeMicroseconds": 55,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 58.33, "Pune Server": 50.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 3500.00, "Pune Server": 2500.00}
     },
@@ -54,7 +54,7 @@
       "totalRoutingCost": 183712.50,
       "averageRoutingCostPerReq": 15.31,
       "averageLatencyMs": 6.15,
-      "executionTimeMicroseconds": 60,
+      "executionTimeMicroseconds": 141,
       "serverUtilPct": {"Bangalore Server": 75.00, "Delhi Server": 44.44, "Mumbai Server": 58.33, "Pune Server": 55.00},
       "serverLoads": {"Bangalore Server": 3750.00, "Delhi Server": 2000.00, "Mumbai Server": 3500.00, "Pune Server": 2750.00}
     }
@@ -74,7 +74,7 @@
       "totalRoutingCost": 562231.25,
       "averageRoutingCostPerReq": 36.27,
       "averageLatencyMs": 19.85,
-      "executionTimeMicroseconds": 24,
+      "executionTimeMicroseconds": 56,
       "serverUtilPct": {"Bangalore Server": 77.50, "Delhi Server": 86.11, "Mumbai Server": 64.58, "Pune Server": 77.50},
       "serverLoads": {"Bangalore Server": 3875.00, "Delhi Server": 3875.00, "Mumbai Server": 3875.00, "Pune Server": 3875.00}
     },
@@ -88,7 +88,7 @@
       "totalRoutingCost": 350175.00,
       "averageRoutingCostPerReq": 22.59,
       "averageLatencyMs": 6.68,
-      "executionTimeMicroseconds": 17,
+      "executionTimeMicroseconds": 38,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 83.33, "Pune Server": 90.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 5000.00, "Pune Server": 4500.00}
     },
@@ -102,7 +102,7 @@
       "totalRoutingCost": 350175.00,
       "averageRoutingCostPerReq": 22.59,
       "averageLatencyMs": 6.68,
-      "executionTimeMicroseconds": 16,
+      "executionTimeMicroseconds": 38,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 83.33, "Pune Server": 90.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 5000.00, "Pune Server": 4500.00}
     },
@@ -116,7 +116,7 @@
       "totalRoutingCost": 317112.50,
       "averageRoutingCostPerReq": 20.46,
       "averageLatencyMs": 8.31,
-      "executionTimeMicroseconds": 66,
+      "executionTimeMicroseconds": 176,
       "serverUtilPct": {"Bangalore Server": 75.00, "Delhi Server": 75.00, "Mumbai Server": 77.08, "Pune Server": 75.00},
       "serverLoads": {"Bangalore Server": 3750.00, "Delhi Server": 3375.00, "Mumbai Server": 4625.00, "Pune Server": 3750.00}
     }
@@ -136,7 +136,7 @@
       "totalRoutingCost": 402108.33,
       "averageRoutingCostPerReq": 33.51,
       "averageLatencyMs": 17.93,
-      "executionTimeMicroseconds": 18,
+      "executionTimeMicroseconds": 48,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 0.00, "Mumbai Server": 66.67, "Pune Server": 80.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 0.00, "Mumbai Server": 4000.00, "Pune Server": 4000.00}
     },
@@ -150,7 +150,7 @@
       "totalRoutingCost": 315925.00,
       "averageRoutingCostPerReq": 26.33,
       "averageLatencyMs": 9.79,
-      "executionTimeMicroseconds": 13,
+      "executionTimeMicroseconds": 31,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 0.00, "Mumbai Server": 91.67, "Pune Server": 50.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 0.00, "Mumbai Server": 5500.00, "Pune Server": 2500.00}
     },
@@ -164,7 +164,7 @@
       "totalRoutingCost": 315925.00,
       "averageRoutingCostPerReq": 26.33,
       "averageLatencyMs": 9.79,
-      "executionTimeMicroseconds": 13,
+      "executionTimeMicroseconds": 32,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 0.00, "Mumbai Server": 91.67, "Pune Server": 50.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 0.00, "Mumbai Server": 5500.00, "Pune Server": 2500.00}
     },
@@ -178,7 +178,7 @@
       "totalRoutingCost": 265512.50,
       "averageRoutingCostPerReq": 22.13,
       "averageLatencyMs": 10.15,
-      "executionTimeMicroseconds": 52,
+      "executionTimeMicroseconds": 140,
       "serverUtilPct": {"Bangalore Server": 75.00, "Delhi Server": 0.00, "Mumbai Server": 75.00, "Pune Server": 75.00},
       "serverLoads": {"Bangalore Server": 3750.00, "Delhi Server": 0.00, "Mumbai Server": 4500.00, "Pune Server": 3750.00}
     }
@@ -198,7 +198,7 @@
       "totalRoutingCost": 393337.50,
       "averageRoutingCostPerReq": 32.78,
       "averageLatencyMs": 20.69,
-      "executionTimeMicroseconds": 21,
+      "executionTimeMicroseconds": 50,
       "serverUtilPct": {"Bangalore Server": 60.00, "Delhi Server": 66.67, "Mumbai Server": 50.00, "Pune Server": 60.00},
       "serverLoads": {"Bangalore Server": 3000.00, "Delhi Server": 3000.00, "Mumbai Server": 3000.00, "Pune Server": 3000.00}
     },
@@ -212,7 +212,7 @@
       "totalRoutingCost": 194575.00,
       "averageRoutingCostPerReq": 16.21,
       "averageLatencyMs": 6.12,
-      "executionTimeMicroseconds": 15,
+      "executionTimeMicroseconds": 33,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 58.33, "Pune Server": 50.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 3500.00, "Pune Server": 2500.00}
     },
@@ -226,7 +226,7 @@
       "totalRoutingCost": 194575.00,
       "averageRoutingCostPerReq": 16.21,
       "averageLatencyMs": 6.12,
-      "executionTimeMicroseconds": 14,
+      "executionTimeMicroseconds": 33,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 58.33, "Pune Server": 50.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 3500.00, "Pune Server": 2500.00}
     },
@@ -240,7 +240,7 @@
       "totalRoutingCost": 183712.50,
       "averageRoutingCostPerReq": 15.31,
       "averageLatencyMs": 6.15,
-      "executionTimeMicroseconds": 50,
+      "executionTimeMicroseconds": 132,
       "serverUtilPct": {"Bangalore Server": 75.00, "Delhi Server": 44.44, "Mumbai Server": 58.33, "Pune Server": 55.00},
       "serverLoads": {"Bangalore Server": 3750.00, "Delhi Server": 2000.00, "Mumbai Server": 3500.00, "Pune Server": 2750.00}
     }
@@ -260,7 +260,7 @@
       "totalRoutingCost": 415212.50,
       "averageRoutingCostPerReq": 34.60,
       "averageLatencyMs": 22.51,
-      "executionTimeMicroseconds": 24,
+      "executionTimeMicroseconds": 43,
       "serverUtilPct": {"Bangalore Server": 60.00, "Delhi Server": 66.67, "Mumbai Server": 50.00, "Pune Server": 60.00},
       "serverLoads": {"Bangalore Server": 3000.00, "Delhi Server": 3000.00, "Mumbai Server": 3000.00, "Pune Server": 3000.00}
     },
@@ -274,7 +274,7 @@
       "totalRoutingCost": 312825.00,
       "averageRoutingCostPerReq": 26.07,
       "averageLatencyMs": 7.58,
-      "executionTimeMicroseconds": 16,
+      "executionTimeMicroseconds": 25,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 100.00, "Pune Server": 0.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 6000.00, "Pune Server": 0.00}
     },
@@ -288,7 +288,7 @@
       "totalRoutingCost": 312825.00,
       "averageRoutingCostPerReq": 26.07,
       "averageLatencyMs": 7.58,
-      "executionTimeMicroseconds": 14,
+      "executionTimeMicroseconds": 26,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 100.00, "Pune Server": 0.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 6000.00, "Pune Server": 0.00}
     },
@@ -302,7 +302,7 @@
       "totalRoutingCost": 221075.00,
       "averageRoutingCostPerReq": 18.42,
       "averageLatencyMs": 8.67,
-      "executionTimeMicroseconds": 66,
+      "executionTimeMicroseconds": 776,
       "serverUtilPct": {"Bangalore Server": 60.00, "Delhi Server": 44.44, "Mumbai Server": 75.00, "Pune Server": 50.00},
       "serverLoads": {"Bangalore Server": 3000.00, "Delhi Server": 2000.00, "Mumbai Server": 4500.00, "Pune Server": 2500.00}
     }
@@ -322,7 +322,7 @@
       "totalRoutingCost": 1596200.00,
       "averageRoutingCostPerReq": 66.51,
       "averageLatencyMs": 31.74,
-      "executionTimeMicroseconds": 23,
+      "executionTimeMicroseconds": 60,
       "serverUtilPct": {"Bangalore Server": 100.00, "Delhi Server": 100.00, "Mumbai Server": 100.00, "Pune Server": 100.00},
       "serverLoads": {"Bangalore Server": 5000.00, "Delhi Server": 4500.00, "Mumbai Server": 6000.00, "Pune Server": 5000.00}
     },
@@ -336,7 +336,7 @@
       "totalRoutingCost": 1283675.00,
       "averageRoutingCostPerReq": 53.49,
       "averageLatencyMs": 20.96,
-      "executionTimeMicroseconds": 28,
+      "executionTimeMicroseconds": 45,
       "serverUtilPct": {"Bangalore Server": 100.00, "Delhi Server": 100.00, "Mumbai Server": 100.00, "Pune Server": 100.00},
       "serverLoads": {"Bangalore Server": 5000.00, "Delhi Server": 4500.00, "Mumbai Server": 6000.00, "Pune Server": 5000.00}
     },
@@ -350,7 +350,7 @@
       "totalRoutingCost": 1283675.00,
       "averageRoutingCostPerReq": 53.49,
       "averageLatencyMs": 20.96,
-      "executionTimeMicroseconds": 19,
+      "executionTimeMicroseconds": 46,
       "serverUtilPct": {"Bangalore Server": 100.00, "Delhi Server": 100.00, "Mumbai Server": 100.00, "Pune Server": 100.00},
       "serverLoads": {"Bangalore Server": 5000.00, "Delhi Server": 4500.00, "Mumbai Server": 6000.00, "Pune Server": 5000.00}
     },
@@ -364,7 +364,7 @@
       "totalRoutingCost": 1258450.00,
       "averageRoutingCostPerReq": 52.44,
       "averageLatencyMs": 20.08,
-      "executionTimeMicroseconds": 93,
+      "executionTimeMicroseconds": 214,
       "serverUtilPct": {"Bangalore Server": 100.00, "Delhi Server": 100.00, "Mumbai Server": 100.00, "Pune Server": 100.00},
       "serverLoads": {"Bangalore Server": 5000.00, "Delhi Server": 4500.00, "Mumbai Server": 6000.00, "Pune Server": 5000.00}
     }
@@ -384,7 +384,7 @@
       "totalRoutingCost": 2130000.00,
       "averageRoutingCostPerReq": 177.50,
       "averageLatencyMs": 100.00,
-      "executionTimeMicroseconds": 8,
+      "executionTimeMicroseconds": 13,
       "serverUtilPct": {"Bangalore Server": 0.00, "Delhi Server": 0.00, "Mumbai Server": 0.00, "Pune Server": 0.00},
       "serverLoads": {"Bangalore Server": 0.00, "Delhi Server": 0.00, "Mumbai Server": 0.00, "Pune Server": 0.00}
     },
@@ -398,7 +398,7 @@
       "totalRoutingCost": 2130000.00,
       "averageRoutingCostPerReq": 177.50,
       "averageLatencyMs": 100.00,
-      "executionTimeMicroseconds": 8,
+      "executionTimeMicroseconds": 13,
       "serverUtilPct": {"Bangalore Server": 0.00, "Delhi Server": 0.00, "Mumbai Server": 0.00, "Pune Server": 0.00},
       "serverLoads": {"Bangalore Server": 0.00, "Delhi Server": 0.00, "Mumbai Server": 0.00, "Pune Server": 0.00}
     },
@@ -412,7 +412,7 @@
       "totalRoutingCost": 2130000.00,
       "averageRoutingCostPerReq": 177.50,
       "averageLatencyMs": 100.00,
-      "executionTimeMicroseconds": 8,
+      "executionTimeMicroseconds": 13,
       "serverUtilPct": {"Bangalore Server": 0.00, "Delhi Server": 0.00, "Mumbai Server": 0.00, "Pune Server": 0.00},
       "serverLoads": {"Bangalore Server": 0.00, "Delhi Server": 0.00, "Mumbai Server": 0.00, "Pune Server": 0.00}
     },
@@ -426,7 +426,7 @@
       "totalRoutingCost": 2130000.00,
       "averageRoutingCostPerReq": 177.50,
       "averageLatencyMs": 100.00,
-      "executionTimeMicroseconds": 37,
+      "executionTimeMicroseconds": 83,
       "serverUtilPct": {"Bangalore Server": 0.00, "Delhi Server": 0.00, "Mumbai Server": 0.00, "Pune Server": 0.00},
       "serverLoads": {"Bangalore Server": 0.00, "Delhi Server": 0.00, "Mumbai Server": 0.00, "Pune Server": 0.00}
     }
@@ -446,7 +446,7 @@
       "totalRoutingCost": 390137.50,
       "averageRoutingCostPerReq": 32.51,
       "averageLatencyMs": 20.69,
-      "executionTimeMicroseconds": 24,
+      "executionTimeMicroseconds": 49,
       "serverUtilPct": {"Bangalore Server": 60.00, "Delhi Server": 66.67, "Mumbai Server": 50.00, "Pune Server": 60.00},
       "serverLoads": {"Bangalore Server": 3000.00, "Delhi Server": 3000.00, "Mumbai Server": 3000.00, "Pune Server": 3000.00}
     },
@@ -460,7 +460,7 @@
       "totalRoutingCost": 181775.00,
       "averageRoutingCostPerReq": 15.15,
       "averageLatencyMs": 6.12,
-      "executionTimeMicroseconds": 15,
+      "executionTimeMicroseconds": 31,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 58.33, "Pune Server": 50.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 3500.00, "Pune Server": 2500.00}
     },
@@ -474,7 +474,7 @@
       "totalRoutingCost": 181775.00,
       "averageRoutingCostPerReq": 15.15,
       "averageLatencyMs": 6.12,
-      "executionTimeMicroseconds": 16,
+      "executionTimeMicroseconds": 33,
       "serverUtilPct": {"Bangalore Server": 80.00, "Delhi Server": 44.44, "Mumbai Server": 58.33, "Pune Server": 50.00},
       "serverLoads": {"Bangalore Server": 4000.00, "Delhi Server": 2000.00, "Mumbai Server": 3500.00, "Pune Server": 2500.00}
     },
@@ -488,7 +488,7 @@
       "totalRoutingCost": 170912.50,
       "averageRoutingCostPerReq": 14.24,
       "averageLatencyMs": 6.15,
-      "executionTimeMicroseconds": 54,
+      "executionTimeMicroseconds": 121,
       "serverUtilPct": {"Bangalore Server": 75.00, "Delhi Server": 44.44, "Mumbai Server": 58.33, "Pune Server": 55.00},
       "serverLoads": {"Bangalore Server": 3750.00, "Delhi Server": 2000.00, "Mumbai Server": 3500.00, "Pune Server": 2750.00}
     }

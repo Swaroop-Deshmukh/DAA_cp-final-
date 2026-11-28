@@ -57,6 +57,12 @@ export const LiveSimulation = {
       this.socket.onopen = () => {
         this.isConnected = true;
         this.updateConnectionBadge(true);
+        // Auto-start simulation loop so Operations Overview and Simulation Lab are dynamic immediately
+        setTimeout(() => {
+          if (this.status !== 'running') {
+            this.sendAction('start');
+          }
+        }, 300);
       };
 
       this.socket.onmessage = (event) => {
@@ -90,10 +96,10 @@ export const LiveSimulation = {
     if (badge) {
       if (online) {
         badge.className = 'badge badge-emerald';
-        badge.innerHTML = '<span class="badge-dot"></span>WS STREAM LIVE';
+        badge.innerHTML = '<span class="badge-dot"></span>WebSocket live';
       } else {
         badge.className = 'badge badge-rose';
-        badge.innerHTML = '<span class="badge-dot"></span>WS RECONNECTING';
+        badge.innerHTML = '<span class="badge-dot"></span>Reconnecting';
       }
     }
   },
@@ -212,19 +218,19 @@ export const LiveSimulation = {
       if (statusBadge) {
         if (this.status === 'running') {
           statusBadge.className = 'badge badge-emerald';
-          statusBadge.innerHTML = '<span class="badge-dot"></span>SIMULATING (LIVE)';
+          statusBadge.innerHTML = '<span class="badge-dot"></span>Streaming live';
           if (btnStart) btnStart.style.display = 'none';
           if (btnResume) btnResume.style.display = 'none';
           if (btnPause) btnPause.style.display = 'inline-flex';
         } else if (this.status === 'paused') {
           statusBadge.className = 'badge badge-amber';
-          statusBadge.innerHTML = '<span class="badge-dot"></span>PAUSED';
+          statusBadge.innerHTML = '<span class="badge-dot"></span>Paused';
           if (btnStart) btnStart.style.display = 'none';
           if (btnPause) btnPause.style.display = 'none';
           if (btnResume) btnResume.style.display = 'inline-flex';
         } else {
           statusBadge.className = 'badge badge-gray';
-          statusBadge.innerHTML = '<span class="badge-dot"></span>IDLE / STOPPED';
+          statusBadge.innerHTML = '<span class="badge-dot"></span>Idle / stopped';
           if (btnStart) btnStart.style.display = 'inline-flex';
           if (btnPause) btnPause.style.display = 'none';
           if (btnResume) btnResume.style.display = 'none';

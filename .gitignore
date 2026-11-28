@@ -1,0 +1,8 @@
+# Agent & Hallmark internal metadata
+.agents/
+.hallmark/
+skills-lock.json
+scratch/
+.system_generated/
+__pycache__/
+*.pyc
