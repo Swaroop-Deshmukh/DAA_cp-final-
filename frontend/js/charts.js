@@ -1,219 +1,48 @@
 /**
- * Chart Management Module (Chart.js)
- * High-performance enterprise charts configured for dark theme.
+ * Tiny single-series step sparkline for the KPI tiles (one series: no legend; the tile title names it).
+ * 2px line, faint baseline grid, last point marked, hover shows tick + value.
  */
 
-// Shared dark theme chart options
-const darkThemeDefaults = {
-  responsive: true,
-  maintainAspectRatio: false,
-  plugins: {
-    legend: {
-      labels: {
-        color: '#94a3b8',
-        font: { family: 'Inter', size: 11 }
-      }
-    },
-    tooltip: {
-      backgroundColor: '#1f2937',
-      titleColor: '#f8fafc',
-      bodyColor: '#cbd5e1',
-      borderColor: 'rgba(255, 255, 255, 0.1)',
-      borderWidth: 1,
-      padding: 10,
-      cornerRadius: 6
-    }
-  },
-  scales: {
-    x: {
-      grid: { color: 'rgba(255, 255, 255, 0.05)' },
-      ticks: { color: '#64748b', font: { family: 'Inter', size: 10 } }
-    },
-    y: {
-      grid: { color: 'rgba(255, 255, 255, 0.05)' },
-      ticks: { color: '#64748b', font: { family: 'JetBrains Mono', size: 10 } }
-    }
-  }
-};
+const NS = 'http://www.w3.org/2000/svg';
 
-export const ChartManager = {
-  instances: {},
+export function sparkline(svg, points, { color = '#2fe0c8', format = (v) => String(v) } = {}) {
+  const w = svg.clientWidth || 200, h = svg.clientHeight || 34;
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  if (!points.length) { svg.innerHTML = ''; return; }
+  const vals = points.map(p => p.v);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
+  const pad = 3;
+  const n = points.length;
+  const x = (i) => (n === 1 ? w : (i / (n - 1)) * (w - 2) + 1);
+  const y = (v) => h - pad - ((v - lo) / (hi - lo)) * (h - pad * 2);
 
-  initOverviewCharts() {
-    // 1. Traffic Split Doughnut
-    const trafficCtx = document.getElementById('overviewTrafficChart');
-    if (trafficCtx) {
-      if (this.instances.traffic) this.instances.traffic.destroy();
-      this.instances.traffic = new Chart(trafficCtx, {
-        type: 'doughnut',
-        data: {
-          labels: ['Pune Server', 'Mumbai Server', 'Delhi Server', 'Bangalore Server', 'Origin Server'],
-          datasets: [{
-            data: [2750, 3500, 2000, 3750, 0],
-            backgroundColor: ['#2563eb', '#3b82f6', '#10b981', '#f59e0b', '#ef4444'],
-            borderWidth: 1,
-            borderColor: '#0f1420'
-          }]
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: {
-            legend: { position: 'bottom', labels: { color: '#94a3b8', font: { size: 10 } } },
-            tooltip: darkThemeDefaults.plugins.tooltip
-          },
-          cutout: '65%'
-        }
-      });
-    }
+  let d = `M ${x(0)} ${y(vals[0])}`;
+  for (let i = 1; i < n; i++) d += ` H ${x(i)} V ${y(vals[i])}`;
+  const area = `${d} V ${h} H ${x(0)} Z`;
+  const gid = `g${svg.parentElement?.id || Math.random().toString(36).slice(2)}`;
 
-    // 2. Latency Per Region Bar Chart
-    const latencyCtx = document.getElementById('overviewLatencyChart');
-    if (latencyCtx) {
-      if (this.instances.latency) this.instances.latency.destroy();
-      this.instances.latency = new Chart(latencyCtx, {
-        type: 'bar',
-        data: {
-          labels: ['Pune', 'Mumbai', 'Delhi', 'Bangalore', 'Hyderabad'],
-          datasets: [{
-            label: 'Avg Latency (ms)',
-            data: [9.5, 7.5, 10.5, 8.9, 21.0],
-            backgroundColor: 'rgba(59, 130, 246, 0.65)',
-            borderColor: '#3b82f6',
-            borderWidth: 1,
-            borderRadius: 4
-          }]
-        },
-        options: {
-          ...darkThemeDefaults,
-          plugins: { ...darkThemeDefaults.plugins, legend: { display: false } },
-          scales: {
-            ...darkThemeDefaults.scales,
-            y: { ...darkThemeDefaults.scales.y, beginAtZero: true, title: { display: true, text: 'ms', color: '#64748b' } }
-          }
-        }
-      });
-    }
-  },
+  svg.innerHTML = `
+    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${color}" stop-opacity="0.22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/>
+    </linearGradient></defs>
+    <line x1="0" y1="${h - 0.5}" x2="${w}" y2="${h - 0.5}" stroke="rgba(255,255,255,0.08)"/>
+    <path d="${area}" fill="url(#${gid})"/>
+    <path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>
+    <circle cx="${x(n - 1)}" cy="${y(vals[n - 1])}" r="3.2" fill="${color}" stroke="#111418" stroke-width="2"/>
+    <line class="cross" y1="0" y2="${h}" stroke="rgba(255,255,255,0.35)" stroke-dasharray="2 2" opacity="0"/>
+    <rect width="${w}" height="${h}" fill="transparent"/>`;
 
-  updateOverviewTraffic(serverAllocations, originTraffic) {
-    if (!this.instances.traffic) return;
-    const labels = Object.keys(serverAllocations);
-    const data = Object.values(serverAllocations);
-    if (originTraffic > 0) {
-      labels.push('Origin Fallback');
-      data.push(originTraffic);
-    }
-    this.instances.traffic.data.labels = labels;
-    this.instances.traffic.data.datasets[0].data = data;
-    this.instances.traffic.update();
-  },
-
-  updateOverviewLatency(regionLatencies) {
-    if (!this.instances.latency) return;
-    this.instances.latency.data.labels = Object.keys(regionLatencies);
-    this.instances.latency.data.datasets[0].data = Object.values(regionLatencies);
-    this.instances.latency.update();
-  },
-
-  // Comparison Charts
-  initComparisonCharts(strategiesData) {
-    const costCtx = document.getElementById('comparisonCostChart');
-    const latCtx = document.getElementById('comparisonLatencyChart');
-
-    if (!costCtx || !latCtx || !strategiesData) return;
-
-    const labels = strategiesData.map(s => s.strategyName || s.strategy || s.name);
-    const costData = strategiesData.map(s => s.averageRoutingCostPerReq ?? s.avg_cost_per_request ?? s.avgCost);
-    const latData = strategiesData.map(s => s.averageLatencyMs ?? s.avg_latency_ms ?? s.avgLatency);
-
-    if (this.instances.compCost) this.instances.compCost.destroy();
-    this.instances.compCost = new Chart(costCtx, {
-      type: 'bar',
-      data: {
-        labels,
-        datasets: [{
-          label: 'Avg Cost / Req',
-          data: costData,
-          backgroundColor: ['#2563eb', '#64748b', '#3b82f6', '#f59e0b'],
-          borderRadius: 4
-        }]
-      },
-      options: {
-        ...darkThemeDefaults,
-        plugins: { ...darkThemeDefaults.plugins, legend: { display: false } },
-        scales: { ...darkThemeDefaults.scales, y: { ...darkThemeDefaults.scales.y, beginAtZero: true } }
-      }
-    });
-
-    if (this.instances.compLat) this.instances.compLat.destroy();
-    this.instances.compLat = new Chart(latCtx, {
-      type: 'bar',
-      data: {
-        labels,
-        datasets: [{
-          label: 'Avg Latency (ms)',
-          data: latData,
-          backgroundColor: ['#10b981', '#64748b', '#3b82f6', '#f59e0b'],
-          borderRadius: 4
-        }]
-      },
-      options: {
-        ...darkThemeDefaults,
-        plugins: { ...darkThemeDefaults.plugins, legend: { display: false } },
-        scales: { ...darkThemeDefaults.scales, y: { ...darkThemeDefaults.scales.y, beginAtZero: true } }
-      }
-    });
-  },
-
-  // Forecast Chart
-  renderForecastChart(historical, forecast, regionName) {
-    const ctx = document.getElementById('forecastChart');
-    if (!ctx) return;
-
-    const histLabels = historical.map((_, i) => `T-${historical.length - i}`);
-    const foreLabels = forecast.map((_, i) => `T+${i + 1} (Forecast)`);
-    const allLabels = [...histLabels, ...foreLabels];
-
-    const histPadded = [...historical, ...new Array(forecast.length).fill(null)];
-    const forePadded = [...new Array(historical.length - 1).fill(null), historical[historical.length - 1], ...forecast];
-
-    if (this.instances.forecast) this.instances.forecast.destroy();
-    this.instances.forecast = new Chart(ctx, {
-      type: 'line',
-      data: {
-        labels: allLabels,
-        datasets: [
-          {
-            label: 'Historical Demand (req/s)',
-            data: histPadded,
-            borderColor: '#3b82f6',
-            backgroundColor: 'rgba(59, 130, 246, 0.15)',
-            borderWidth: 2,
-            pointRadius: 4,
-            tension: 0.2,
-            fill: true
-          },
-          {
-            label: 'Holt Linear Forecast (req/s)',
-            data: forePadded,
-            borderColor: '#60a5fa',
-            backgroundColor: 'rgba(96, 165, 250, 0.1)',
-            borderWidth: 2,
-            borderDash: [5, 5],
-            pointRadius: 4,
-            tension: 0.1,
-            fill: true
-          }
-        ]
-      },
-      options: {
-        ...darkThemeDefaults,
-        scales: {
-          ...darkThemeDefaults.scales,
-          y: { ...darkThemeDefaults.scales.y, title: { display: true, text: 'Requests / sec', color: '#64748b' } }
-        }
-      }
-    });
-  }
-};
+  const tip = document.getElementById('sparkTip');
+  const cross = svg.querySelector('.cross');
+  svg.onmousemove = (ev) => {
+    const r = svg.getBoundingClientRect();
+    const i = Math.max(0, Math.min(n - 1, Math.round(((ev.clientX - r.left) / r.width) * (n - 1))));
+    cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('opacity', 1);
+    tip.textContent = `tick #${points[i].t} · ${format(points[i].v)}`;
+    tip.style.display = 'block';
+    tip.style.left = `${ev.clientX + 12}px`;
+    tip.style.top = `${ev.clientY - 30}px`;
+  };
+  svg.onmouseleave = () => { cross.setAttribute('opacity', 0); tip.style.display = 'none'; };
+}

@@ -1,13 +1,19 @@
+/**
+ * Adaptive CDN Router - C++ routing engine entry point.
+ *
+ *   cdn_router.exe --api get-network
+ *   cdn_router.exe --api run-dynamic   <strategy> <5 demands> <failed|none> <congestion|none> <cache|none> [trace] [allowed routes]
+ *   cdn_router.exe --api inspect-trace (same arguments; always records the step-by-step trace)
+ *   cdn_router.exe                     runs the built-in self-test of the algorithms
+ *
+ * The Python backend calls the --api commands; every call builds the network, applies the
+ * given state, runs one routing algorithm and prints the result as JSON.
+ */
 #include "include/Network.h"
-#include "include/Simulator.h"
 #include "include/CostCalculator.h"
 #include "include/Graph.h"
 #include "include/Algorithms.h"
-#include "include/FailureHandler.h"
-#include "include/Router.h"
 #include "include/EdmondsKarp.h"
-#include "include/CacheOptimizer.h"
-#include "include/DemandForecaster.h"
 #include "include/BaselineRouters.h"
 #include <iostream>
 #include <iomanip>
@@ -15,7 +21,6 @@
 #include <cmath>
 #include <vector>
 #include <string>
-#include <fstream>
 #include <sstream>
 
 // Audit assertion macro that tracks and validates every test
@@ -79,38 +84,6 @@ Network createFullSampleNetwork() {
     return net;
 }
 
-void applyScenario(Network& net, const std::string& scenarioKey) {
-    if (scenarioKey == "mumbai_spike" || scenarioKey == "Mumbai traffic spike" || scenarioKey == "mumbai_traffic_spike") {
-        net.setRegionDemand("Mumbai", 7000.0);
-    } else if (scenarioKey == "delhi_failure" || scenarioKey == "Delhi server failure" || scenarioKey == "delhi_server_failure") {
-        Server* s = net.getServer("Delhi Server");
-        if (s) s->fail();
-    } else if (scenarioKey == "delhi_recovery" || scenarioKey == "Delhi server recovery" || scenarioKey == "delhi_server_recovery") {
-        Server* s = net.getServer("Delhi Server");
-        if (s) {
-            s->fail();
-            s->recover();
-        }
-    } else if (scenarioKey == "pune_congestion" || scenarioKey == "Pune congestion" || scenarioKey == "pune_network_congestion") {
-        NetworkLink* l = net.getLink("Pune", "Pune Server");
-        if (l) l->congestionLatencyMs = 35.0;
-    } else if (scenarioKey == "over_capacity" || scenarioKey == "Over-capacity traffic" || scenarioKey == "traffic_exceeding_edge_capacity") {
-        for (const auto& r : net.getRegions()) {
-            net.setRegionDemand(r.name, r.trafficDemand * 2.0);
-        }
-    } else if (scenarioKey == "all_servers_failed" || scenarioKey == "All edge servers offline" || scenarioKey == "all_edge_servers_failed") {
-        for (const auto& s : net.getServers()) {
-            Server* srv = net.getServer(s.name);
-            if (srv) srv->fail();
-        }
-    } else if (scenarioKey == "cache_improvement" || scenarioKey == "Cache-hit improvement" || scenarioKey == "cache_hit_ratio_improvement") {
-        NetworkLink* l1 = net.getLink("Pune", "Pune Server");
-        if (l1) l1->cacheHitRatio = 0.98;
-        NetworkLink* l2 = net.getLink("Mumbai", "Mumbai Server");
-        if (l2) l2->cacheHitRatio = 0.99;
-    }
-}
-
 StrategyResult executeStrategy(const std::string& stratName, const Network& net, const CostCalculator& calc, bool recordTrace = false) {
     if (stratName == "Round Robin" || stratName == "round_robin" || stratName == "rr") {
         return BaselineRouters::runRoundRobin(net, calc, recordTrace);
@@ -154,76 +127,6 @@ int handleApiCommand(int argc, char* argv[]) {
         return 0;
     }
 
-    if (action == "get-metrics") {
-        std::ostringstream ss;
-        ss << "{\n";
-        ss << "  \"totalRegions\": " << net.getRegions().size() << ",\n";
-        ss << "  \"totalServers\": " << net.getServers().size() << ",\n";
-        ss << "  \"totalLinks\": " << net.getLinks().size() << ",\n";
-        ss << "  \"totalDemand\": " << net.getTotalTrafficDemand() << ",\n";
-        ss << "  \"totalActiveCapacity\": " << net.getTotalActiveServerCapacity() << ",\n";
-        ss << "  \"fleetUtilization\": " << (net.getTotalTrafficDemand() / net.getTotalActiveServerCapacity() * 100.0) << ",\n";
-        ss << "  \"availableStrategies\": [\"Round Robin\", \"Nearest Server\", \"Greedy Cost-Based\", \"Min-Cost Max-Flow\"],\n";
-        ss << "  \"status\": \"healthy\"\n";
-        ss << "}\n";
-        std::cout << ss.str();
-        return 0;
-    }
-
-    if (action == "run-routing") {
-        std::string strategy = (argc >= 4) ? argv[3] : "Min-Cost Max-Flow";
-        std::string scenario = (argc >= 5) ? argv[4] : "normal";
-
-        applyScenario(net, scenario);
-        StrategyResult res = executeStrategy(strategy, net, calc);
-        std::string exp = getStrategyExplanation(res);
-
-        std::cout << BaselineRouters::exportSingleResultJson(net, res, scenario, exp) << "\n";
-        return 0;
-    }
-
-    if (action == "run-scenario") {
-        std::string scenario = (argc >= 4) ? argv[3] : "normal";
-        std::string strategy = (argc >= 5) ? argv[4] : "Min-Cost Max-Flow";
-
-        applyScenario(net, scenario);
-        StrategyResult res = executeStrategy(strategy, net, calc);
-        std::string exp = getStrategyExplanation(res);
-
-        std::cout << BaselineRouters::exportSingleResultJson(net, res, scenario, exp) << "\n";
-        return 0;
-    }
-
-    if (action == "run-simulation") {
-        // argv[3] = event_type, argv[4] = target, argv[5] = value, argv[6] = optional strategy
-        std::string eventType = (argc >= 4) ? argv[3] : "traffic_spike";
-        std::string target = (argc >= 5) ? argv[4] : "Pune";
-        double value = (argc >= 6) ? std::stod(argv[5]) : 1.5;
-        std::string strategy = (argc >= 7) ? argv[6] : "Min-Cost Max-Flow";
-
-        if (eventType == "traffic_spike" || eventType == "spike") {
-            Region* r = net.getRegion(target);
-            if (r) r->trafficDemand *= value;
-        } else if (eventType == "server_failure" || eventType == "fail") {
-            Server* s = net.getServer(target);
-            if (s) s->fail();
-        } else if (eventType == "server_recovery" || eventType == "recover") {
-            Server* s = net.getServer(target);
-            if (s) s->recover();
-        } else if (eventType == "congestion") {
-            // target is region, value is delay
-            std::string serverTarget = (argc >= 7) ? argv[6] : "Pune Server";
-            NetworkLink* l = net.getLink(target, serverTarget);
-            if (l) l->congestionLatencyMs += value;
-            if (argc >= 8) strategy = argv[7];
-        }
-
-        StrategyResult res = executeStrategy(strategy, net, calc);
-        std::string exp = "Simulation event applied: " + eventType + " on " + target + ". " + getStrategyExplanation(res);
-        std::cout << BaselineRouters::exportSingleResultJson(net, res, "simulation_" + eventType, exp) << "\n";
-        return 0;
-    }
-
     if (action == "run-dynamic" || action == "inspect-trace") {
         std::string strategy = (argc >= 4) ? argv[3] : "Min-Cost Max-Flow";
         double dPune = (argc >= 5) ? std::stod(argv[4]) : 2500.0;
@@ -253,12 +156,16 @@ int handleApiCommand(int argc, char* argv[]) {
         if (argc >= 11) {
             std::string congSpec = argv[10];
             if (congSpec != "none" && !congSpec.empty()) {
-                // format: "region:server:delayMs"
-                std::stringstream css(congSpec);
-                std::string reg, srv, delayStr;
-                if (std::getline(css, reg, ':') && std::getline(css, srv, ':') && std::getline(css, delayStr, ':')) {
-                    NetworkLink* l = net.getLink(reg, srv);
-                    if (l) l->congestionLatencyMs = std::stod(delayStr);
+                // format: "region:server:delayMs", several links separated by ';'
+                std::stringstream listStream(congSpec);
+                std::string entry;
+                while (std::getline(listStream, entry, ';')) {
+                    std::stringstream css(entry);
+                    std::string reg, srv, delayStr;
+                    if (std::getline(css, reg, ':') && std::getline(css, srv, ':') && std::getline(css, delayStr, ':')) {
+                        NetworkLink* l = net.getLink(reg, srv);
+                        if (l) l->congestionLatencyMs = std::stod(delayStr);
+                    }
                 }
             }
         }
@@ -281,118 +188,27 @@ int handleApiCommand(int argc, char* argv[]) {
             }
         }
 
+        // Optional route restriction: "Region>Server|Region>Server|..." keeps only these
+        // region->edge-server links usable (Origin fallback always stays available).
+        // The backend uses this to test whether the routes already in use are still good enough.
+        if (argc >= 14) {
+            std::string allowedSpec = argv[13];
+            if (allowedSpec != "all" && !allowedSpec.empty()) {
+                for (auto& l : net.getLinks()) l.enabled = false;
+                std::stringstream ass(allowedSpec);
+                std::string pair;
+                while (std::getline(ass, pair, '|')) {
+                    size_t sep = pair.find('>');
+                    if (sep == std::string::npos) continue;
+                    NetworkLink* l = net.getLink(pair.substr(0, sep), pair.substr(sep + 1));
+                    if (l) l->enabled = true;
+                }
+            }
+        }
+
         StrategyResult res = executeStrategy(strategy, net, calc, recordTrace);
         std::string exp = getStrategyExplanation(res);
         std::cout << BaselineRouters::exportSingleResultJson(net, res, (action == "inspect-trace" ? "inspect_trace" : "live_dynamic"), exp) << "\n";
-        return 0;
-    }
-
-    if (action == "get-benchmarks") {
-        if (argc >= 4) {
-            std::string scenario = argv[3];
-            applyScenario(net, scenario);
-            auto res = BaselineRouters::compareAll(net, calc, scenario, false);
-            std::cout << BaselineRouters::exportResultsJson(scenario, res) << "\n";
-            return 0;
-        }
-
-        // Return all 8 scenarios
-        const std::pair<std::string, std::string> scenarios[] = {
-            {"normal", "Scenario 1: Normal Traffic Baseline"},
-            {"mumbai_spike", "Scenario 2: Mumbai Traffic Spike (2.0x)"},
-            {"delhi_failure", "Scenario 3: Delhi Server Outage"},
-            {"delhi_recovery", "Scenario 4: Delhi Server Recovery"},
-            {"pune_congestion", "Scenario 5: Pune Network Link Congestion (+35ms)"},
-            {"over_capacity", "Scenario 6: Demand Exceeding Edge Capacity (24k req/s)"},
-            {"all_servers_failed", "Scenario 7: Catastrophic Outage (All Edge Down)"},
-            {"cache_improvement", "Scenario 8: Cache Hit Ratio Improvement (0.98/0.99)"}
-        };
-
-        std::cout << "[\n";
-        for (int i = 0; i < 8; ++i) {
-            Network scNet = createFullSampleNetwork();
-            applyScenario(scNet, scenarios[i].first);
-            auto res = BaselineRouters::compareAll(scNet, calc, scenarios[i].second, false);
-            std::cout << BaselineRouters::exportResultsJson(scenarios[i].second, res);
-            if (i < 7) std::cout << ",\n";
-            else std::cout << "\n";
-        }
-        std::cout << "]\n";
-        return 0;
-    }
-
-    if (action == "get-cache") {
-        int budget = (argc >= 4) ? std::stoi(argv[3]) : 350;
-        std::vector<ContentItem> catalog = {
-            {1, "video_stream_4k.mp4", 120, 450},
-            {2, "application_bundle.js", 40, 380},
-            {3, "hero_banner.webp", 25, 290},
-            {4, "vendor_libraries.js", 60, 310},
-            {5, "api_cache_catalog.json", 15, 260},
-            {6, "high_res_assets.zip", 140, 320},
-            {7, "web_font_pack.woff2", 30, 240},
-            {8, "thumbnail_sprite.png", 50, 210}
-        };
-
-        CachePlacementResult r = CacheOptimizer::optimizePlacement(catalog, budget);
-
-        std::ostringstream ss;
-        ss << "{\n";
-        ss << "  \"cacheBudgetMB\": " << budget << ",\n";
-        ss << "  \"totalSizeUsedMB\": " << r.totalSizeUsedMB << ",\n";
-        ss << "  \"totalPopularityValue\": " << r.totalPopularityValue << ",\n";
-        ss << "  \"utilizationPct\": " << (budget > 0 ? (r.totalSizeUsedMB * 100.0 / budget) : 0.0) << ",\n";
-        ss << "  \"catalogCount\": " << catalog.size() << ",\n";
-        ss << "  \"selectedCount\": " << r.selectedItems.size() << ",\n";
-        ss << "  \"selectedItems\": [\n";
-        for (size_t i = 0; i < r.selectedItems.size(); ++i) {
-            const auto& it = r.selectedItems[i];
-            ss << "    {\"id\": " << it.id << ", \"name\": \"" << it.name << "\", \"sizeMB\": " << it.sizeMB
-               << ", \"popularityValue\": " << it.popularityValue << "}" << (i + 1 < r.selectedItems.size() ? "," : "") << "\n";
-        }
-        ss << "  ],\n";
-        ss << "  \"availableCatalog\": [\n";
-        for (size_t i = 0; i < catalog.size(); ++i) {
-            const auto& it = catalog[i];
-            ss << "    {\"id\": " << it.id << ", \"name\": \"" << it.name << "\", \"sizeMB\": " << it.sizeMB
-               << ", \"popularityValue\": " << it.popularityValue << "}" << (i + 1 < catalog.size() ? "," : "") << "\n";
-        }
-        ss << "  ]\n";
-        ss << "}\n";
-        std::cout << ss.str();
-        return 0;
-    }
-
-    if (action == "get-forecast") {
-        std::string region = (argc >= 4) ? argv[3] : "Pune";
-        std::vector<double> hist = {2000.0, 2150.0, 2280.0, 2400.0, 2500.0};
-        if (region == "Mumbai") hist = {2800.0, 3000.0, 3200.0, 3350.0, 3500.0};
-        else if (region == "Delhi") hist = {1700.0, 1780.0, 1850.0, 1920.0, 2000.0};
-        else if (region == "Bangalore") hist = {2100.0, 2200.0, 2300.0, 2420.0, 2500.0};
-        else if (region == "Hyderabad") hist = {1200.0, 1280.0, 1350.0, 1420.0, 1500.0};
-
-        DemandForecaster forecaster(0.4, 0.2);
-        ForecastResult f = forecaster.forecast(hist, 5);
-
-        std::ostringstream ss;
-        ss << "{\n";
-        ss << "  \"region\": \"" << region << "\",\n";
-        ss << "  \"alpha\": 0.4,\n";
-        ss << "  \"beta\": 0.2,\n";
-        ss << "  \"finalLevel\": " << f.finalLevel << ",\n";
-        ss << "  \"finalTrend\": " << f.finalTrend << ",\n";
-        ss << "  \"historicalDemand\": [";
-        for (size_t i = 0; i < hist.size(); ++i) {
-            ss << hist[i] << (i + 1 < hist.size() ? ", " : "");
-        }
-        ss << "],\n";
-        ss << "  \"forecastSteps\": [";
-        for (size_t i = 0; i < f.futureForecasts.size(); ++i) {
-            ss << f.futureForecasts[i] << (i + 1 < f.futureForecasts.size() ? ", " : "");
-        }
-        ss << "]\n";
-        ss << "}\n";
-        std::cout << ss.str();
         return 0;
     }
 
@@ -409,7 +225,7 @@ int main(int argc, char* argv[]) {
     }
 
     std::cout << "========================================================================================\n";
-    std::cout << "          ADAPTIVE CDN TRAFFIC ROUTER - COMPREHENSIVE TECHNICAL AUDIT (PHASES 1-7)      \n";
+    std::cout << "          ADAPTIVE CDN TRAFFIC ROUTER - ALGORITHM SELF-TEST      \n";
     std::cout << "========================================================================================\n\n";
 
     // =========================================================================
@@ -442,50 +258,6 @@ int main(int argc, char* argv[]) {
         s->recover();
         AUDIT_ASSERT(s->isActive && s->availableCapacity == 4500.0,
                      "Phase 1.6", "Server recovery restores available capacity");
-    }
-
-    // =========================================================================
-    // AUDIT SECTION 2: PHASE 2 — SIMULATOR
-    // =========================================================================
-    std::cout << "\n>>> [AUDIT SECTION 2: PHASE 2 — NETWORK SIMULATOR] <<<\n";
-    {
-        Network net;
-        net.addRegion("Pune", 2500.0);
-        net.addRegion("Mumbai", 3500.0);
-        net.addServer("Pune Server", 5000.0, true);
-        net.addLink("Pune", "Pune Server", 5.0, 1.0);
-
-        Simulator sim(net, 42);
-
-        // 1. Normal traffic
-        sim.generateNormalTraffic();
-        AUDIT_ASSERT(net.getRegion("Pune")->trafficDemand == 2500.0, "Phase 2.1", "Normal traffic generation restores baseline demand");
-
-        // 2. Traffic spike
-        sim.createTrafficSpike("Pune", 2.0);
-        AUDIT_ASSERT(net.getRegion("Pune")->trafficDemand == 5000.0, "Phase 2.2", "Traffic spike doubles regional demand (2500 -> 5000 req/s)");
-
-        // 3. Server failure and recovery
-        sim.failServer("Pune Server");
-        AUDIT_ASSERT(net.getServer("Pune Server")->availableCapacity == 0.0, "Phase 2.3", "Simulator failServer sets available capacity to 0");
-        sim.recoverServer("Pune Server");
-        AUDIT_ASSERT(net.getServer("Pune Server")->availableCapacity == 5000.0, "Phase 2.4", "Simulator recoverServer restores capacity");
-
-        // 4. Congestion
-        sim.addNetworkCongestion("Pune", "Pune Server", 15.0);
-        AUDIT_ASSERT(net.getLink("Pune", "Pune Server")->getEffectiveLatency() == 20.0, "Phase 2.5", "Congestion increases effective latency (5 + 15 = 20 ms)");
-        sim.resetNetworkCongestion();
-        AUDIT_ASSERT(net.getLink("Pune", "Pune Server")->getEffectiveLatency() == 5.0, "Phase 2.6", "Reset congestion clears transient delays back to base 5.0 ms");
-
-        // 5. Reproducible random simulation
-        sim.setRandomSeed(999);
-        sim.applyRandomTrafficVariation(0.15);
-        double demandA = net.getRegion("Pune")->trafficDemand;
-
-        sim.setRandomSeed(999);
-        sim.applyRandomTrafficVariation(0.15);
-        double demandB = net.getRegion("Pune")->trafficDemand;
-        AUDIT_ASSERT(demandA == demandB, "Phase 2.7", "Identical random seeds yield bit-for-bit identical demands (Deterministic replay)");
     }
 
     // =========================================================================
@@ -702,87 +474,6 @@ int main(int argc, char* argv[]) {
     }
 
     // =========================================================================
-    // AUDIT SECTION 6: PHASE 6 — ADAPTIVE ROUTING & FAILURE HANDLING
-    // =========================================================================
-    std::cout << "\n>>> [AUDIT SECTION 6: PHASE 6 — ADAPTIVE ROUTING] <<<\n";
-    {
-        Network net;
-        net.addRegion("Pune", 2500.0);
-        net.addRegion("Mumbai", 3500.0);
-        net.addRegion("Delhi", 2000.0);
-        net.addRegion("Bangalore", 2500.0);
-        net.addRegion("Hyderabad", 1500.0);
-        net.addServer("Pune Server", 5000.0, true);
-        net.addServer("Mumbai Server", 6000.0, true);
-        net.addServer("Delhi Server", 4500.0, true);
-        net.addServer("Bangalore Server", 5000.0, true);
-        setupSampleLinks(net);
-
-        CostCalculator calc(1.0, 1.5, 20.0, 100);
-        Router router(net, calc, ReplanningPolicy(0.10, 5.0, true));
-        FailureHandler fh(net);
-
-        // Initial routing
-        router.routeTraffic(true);
-        AUDIT_ASSERT(router.getCurrentResult().maxFlow == 12000.0, "Phase 6.1", "Initial plan successfully routes 12,000 req/s");
-
-        // Delhi server failure
-        fh.failServer("Delhi Server");
-        router.routeTraffic();
-        double flowOnDelhi = 0.0;
-        for (const auto& a : router.getCurrentAllocations()) {
-            if (a.toNode == "Delhi Server") flowOnDelhi += a.flow;
-        }
-        AUDIT_ASSERT(flowOnDelhi == 0.0, "Phase 6.2", "Failed Delhi Server receives exactly 0 traffic after replanning");
-
-        // Delhi server recovery
-        fh.recoverServer("Delhi Server");
-        router.routeTraffic();
-        flowOnDelhi = 0.0;
-        for (const auto& a : router.getCurrentAllocations()) {
-            if (a.toNode == "Delhi Server") flowOnDelhi += a.flow;
-        }
-        AUDIT_ASSERT(flowOnDelhi > 0.0, "Phase 6.3", "Recovered Delhi Server re-admitted to active traffic handling");
-
-        // Mumbai traffic spike
-        fh.injectTrafficSpike("Mumbai", 2.0); // +3500 req/s
-        router.routeTraffic();
-        AUDIT_ASSERT(router.getCurrentResult().maxFlow == 15500.0, "Phase 6.4", "Router accommodates traffic spike (15,500 req/s routed)");
-        net.setRegionDemand("Mumbai", 3500.0);
-        router.routeTraffic(true);
-
-        // Pune network congestion (+35 ms)
-        fh.injectCongestion("Pune", "Pune Server", 35.0);
-        router.routeTraffic();
-        double puneLocal = 0.0;
-        for (const auto& a : router.getCurrentAllocations()) {
-            if (a.fromNode == "Pune" && a.toNode == "Pune Server") puneLocal += a.flow;
-        }
-        AUDIT_ASSERT(puneLocal == 0.0, "Phase 6.5", "Congestion (+35 ms) diverts traffic away from congested link");
-        fh.clearAllCongestion();
-        router.routeTraffic(true);
-
-        // All servers failed (Catastrophic fallback test)
-        fh.failServer("Pune Server");
-        fh.failServer("Mumbai Server");
-        fh.failServer("Delhi Server");
-        fh.failServer("Bangalore Server");
-        router.routeTraffic();
-        double originFlow = 0.0;
-        for (const auto& a : router.getCurrentAllocations()) {
-            if (a.toNode == "Origin Server") originFlow += a.flow;
-        }
-        AUDIT_ASSERT(originFlow == 12000.0, "Phase 6.6", "100% of traffic safely diverted to Origin when all edge servers fail");
-
-        // Restore all servers
-        fh.recoverServer("Pune Server");
-        fh.recoverServer("Mumbai Server");
-        fh.recoverServer("Delhi Server");
-        fh.recoverServer("Bangalore Server");
-        router.routeTraffic(true);
-    }
-
-    // =========================================================================
     // AUDIT SECTION 7: PHASE 7 — SUPPORTING ALGORITHMS
     // =========================================================================
     std::cout << "\n>>> [AUDIT SECTION 7: PHASE 7 — SUPPORTING ALGORITHMS] <<<\n";
@@ -816,134 +507,6 @@ int main(int argc, char* argv[]) {
         AUDIT_ASSERT(ekRes.minCut.edgeFleetCutCapacity <= ekRes.minCut.minCutCapacity,
                      "Phase 7.3", "Edge-fleet bottleneck capacity computed separately from origin fallback");
 
-        // 2. Cache Placement Knapsack DP Edge Cases
-        std::vector<ContentItem> items = {
-            {1, "video.mp4", 100, 300},
-            {2, "bundle.js", 50, 200},
-            {3, "image.png", 80, 240}
-        };
-
-        // Edge case A: Zero storage
-        CachePlacementResult rZero = CacheOptimizer::optimizePlacement(items, 0);
-        AUDIT_ASSERT(rZero.totalPopularityValue == 0 && rZero.totalSizeUsedMB == 0,
-                     "Phase 7.4", "Knapsack handles zero storage budget (0 value, 0 size)");
-
-        // Edge case B: Item larger than storage
-        CachePlacementResult rSmall = CacheOptimizer::optimizePlacement(items, 30);
-        AUDIT_ASSERT(rSmall.totalPopularityValue == 0 && rSmall.totalSizeUsedMB == 0,
-                     "Phase 7.5", "Knapsack omits items strictly exceeding capacity");
-
-        // Edge case C: Empty content list
-        CachePlacementResult rEmpty = CacheOptimizer::optimizePlacement({}, 200);
-        AUDIT_ASSERT(rEmpty.totalPopularityValue == 0, "Phase 7.6", "Knapsack handles empty content list gracefully");
-
-        // Edge case D: Normal capacity with brute-force verification
-        CachePlacementResult rNorm = CacheOptimizer::optimizePlacement(items, 150);
-        CachePlacementResult rBF = CacheOptimizer::solveBruteForce(items, 150);
-        AUDIT_ASSERT(rNorm.totalPopularityValue == rBF.totalPopularityValue && rNorm.totalSizeUsedMB <= 150,
-                     "Phase 7.7", "Knapsack DP matches Brute-Force ground truth and respects capacity");
-
-        // 3. Holt Linear Smoothing Edge Cases
-        DemandForecaster forecaster(0.4, 0.2);
-
-        // Constant demand
-        std::vector<double> constHist = {500.0, 500.0, 500.0, 500.0};
-        ForecastResult fConst = forecaster.forecast(constHist, 2);
-        AUDIT_ASSERT(std::abs(fConst.finalTrend) < 1e-4 && std::abs(fConst.futureForecasts[0] - 500.0) < 1e-4,
-                     "Phase 7.8", "Holt smoothing predicts steady state for constant history");
-
-        // Increasing demand
-        std::vector<double> incHist = {100.0, 200.0, 300.0, 400.0};
-        ForecastResult fInc = forecaster.forecast(incHist, 2);
-        AUDIT_ASSERT(fInc.finalTrend > 0.0 && fInc.futureForecasts[0] > 400.0,
-                     "Phase 7.9", "Holt smoothing predicts positive slope for increasing demand");
-
-        // Decreasing demand
-        std::vector<double> decHist = {400.0, 300.0, 200.0, 100.0};
-        ForecastResult fDec = forecaster.forecast(decHist, 2);
-        AUDIT_ASSERT(fDec.finalTrend < 0.0, "Phase 7.10", "Holt smoothing detects negative trend for decreasing demand");
-
-        // Insufficient observations (0 and 1)
-        ForecastResult fZero = forecaster.forecast({}, 2);
-        AUDIT_ASSERT(fZero.futureForecasts.empty(), "Phase 7.11", "Holt smoothing handles empty observation history");
-
-        ForecastResult fOne = forecaster.forecast({750.0}, 2);
-        AUDIT_ASSERT(fOne.futureForecasts.size() == 2 && fOne.futureForecasts[0] == 750.0,
-                     "Phase 7.12", "Holt smoothing handles single-element observation history");
-
-        // Invalid smoothing parameters
-        bool validAlpha = forecaster.setAlpha(1.5);
-        bool validBeta = forecaster.setBeta(-0.2);
-        AUDIT_ASSERT(!validAlpha && !validBeta, "Phase 7.13", "Invalid smoothing parameters (> 1.0 or < 0.0) rejected");
-    }
-
-    // =========================================================================
-    // AUDIT SECTION 8: CROSS-MODULE INTEGRATION WORKFLOWS (A TO F)
-    // =========================================================================
-    std::cout << "\n>>> [AUDIT SECTION 8: CROSS-MODULE INTEGRATION WORKFLOWS (A TO F)] <<<\n";
-    {
-        Network net;
-        net.addRegion("Pune", 2500.0);
-        net.addRegion("Mumbai", 3500.0);
-        net.addServer("Pune Server", 5000.0, true);
-        net.addServer("Mumbai Server", 6000.0, true);
-        net.addLink("Pune", "Pune Server", 5.0, 1.0, 4000.0, 0.85);
-        net.addLink("Pune", "Mumbai Server", 12.0, 1.2, 4000.0, 0.80);
-        net.addLink("Mumbai", "Pune Server", 12.0, 1.2, 4000.0, 0.80);
-        net.addLink("Mumbai", "Mumbai Server", 4.0, 1.0, 5000.0, 0.90);
-
-        CostCalculator calc(1.0, 1.5, 20.0, 100);
-        Router router(net, calc);
-        FailureHandler fh(net);
-
-        // Workflow A: Normal traffic -> Cost calculation -> Graph construction -> Routing -> Result
-        MCMFResult resA = router.routeTraffic(true);
-        AUDIT_ASSERT(resA.maxFlow == 6000.0, "Workflow A", "Normal traffic flow seamlessly routed through graph pipeline");
-
-        // Workflow B: Traffic spike -> Updated demand -> Recalculated routing
-        fh.injectTrafficSpike("Pune", 1.5); // 2500 -> 3750 req/s
-        MCMFResult resB = router.routeTraffic();
-        AUDIT_ASSERT(resB.maxFlow == 7250.0, "Workflow B", "Demand surge seamlessly propagates to router and updates flow");
-        net.setRegionDemand("Pune", 2500.0);
-        router.routeTraffic(true);
-
-        // Workflow C: Server failure -> Updated network state -> Graph rebuild -> Routing
-        fh.failServer("Pune Server");
-        MCMFResult resC = router.routeTraffic();
-        AUDIT_ASSERT(resC.maxFlow == 6000.0, "Workflow C", "Server failure triggers dynamic failover with 100% demand preservation");
-
-        // Workflow D: Server recovery -> Updated network state -> Routing
-        fh.recoverServer("Pune Server");
-        MCMFResult resD = router.routeTraffic();
-        AUDIT_ASSERT(resD.maxFlow == 6000.0, "Workflow D", "Server recovery triggers automated re-admission");
-
-        // Workflow E: Cache optimization -> Updated cache hit ratio -> Updated routing cost
-        // Run cache optimizer to place hot assets
-        std::vector<ContentItem> catalog = {{1, "bundle.js", 50, 400}, {2, "video.mp4", 150, 500}};
-        CachePlacementResult cacheRes = CacheOptimizer::optimizePlacement(catalog, 100); // Selects bundle.js
-        AUDIT_ASSERT(!cacheRes.selectedItems.empty(), "Workflow E.1", "Cache optimizer selects high-popularity assets");
-
-        // High cache hit improves link cache hit ratio from 85% to 95%
-        NetworkLink* l = net.getLink("Pune", "Pune Server");
-        long long oldScaledCost = calc.getScaledEdgeCost(RouteConnectionProfile("Pune", "Pune Server", l->getEffectiveLatency(), l->bandwidthCost, l->cacheHitRatio, calc.getDefaultMissPenalty()));
-        l->cacheHitRatio = 0.95;
-        long long newScaledCost = calc.getScaledEdgeCost(RouteConnectionProfile("Pune", "Pune Server", l->getEffectiveLatency(), l->bandwidthCost, l->cacheHitRatio, calc.getDefaultMissPenalty()));
-        AUDIT_ASSERT(newScaledCost < oldScaledCost, "Workflow E.2", "Cache optimization reduces composite routing edge cost");
-        l->cacheHitRatio = 0.85; // Restore
-
-        // Workflow F: Forecast demand -> Future demand scenario -> Routing comparison
-        DemandForecaster forecaster(0.4, 0.2);
-        std::vector<double> demandHistory = {2000.0, 2200.0, 2400.0, 2600.0};
-        ForecastResult fRes = forecaster.forecast(demandHistory, 1);
-        double futureDemand = fRes.futureForecasts[0];
-        AUDIT_ASSERT(futureDemand > 2600.0, "Workflow F.1", "Holt forecaster projects upcoming traffic growth");
-
-        // Proactively simulate network under future forecasted demand
-        net.setRegionDemand("Pune", futureDemand);
-        MCMFResult resF = router.routeTraffic(true);
-        AUDIT_ASSERT(resF.maxFlow == futureDemand + 3500.0, "Workflow F.2", "Routing engine successfully satisfies proactive forecasted scenario");
-        net.setRegionDemand("Pune", 2500.0);
-        router.routeTraffic(true);
     }
 
     // =========================================================================
@@ -1044,7 +607,6 @@ int main(int argc, char* argv[]) {
     std::cout << "\n>>> [AUDIT SECTION 10: PHASE 8 — 8 COMPARATIVE BENCHMARK SCENARIOS] <<<\n";
     {
         CostCalculator calc(1.0, 1.5, 20.0, 100);
-        std::vector<std::string> jsonScenarios;
 
         // Scenario 1: Normal Traffic Baseline
         {
@@ -1052,7 +614,6 @@ int main(int argc, char* argv[]) {
             auto res = BaselineRouters::compareAll(net, calc, "Scenario 1: Normal Traffic Baseline");
             AUDIT_ASSERT(res[3].totalRoutingCost <= res[0].totalRoutingCost && res[3].totalRoutingCost <= res[1].totalRoutingCost,
                          "Scenario 1", "MCMF achieves lower or equal total routing cost compared to heuristics");
-            jsonScenarios.push_back(BaselineRouters::exportResultsJson("Scenario 1: Normal Traffic Baseline", res));
         }
 
         // Scenario 2: Mumbai Traffic Spike (3500 -> 7000 req/s)
@@ -1062,7 +623,6 @@ int main(int argc, char* argv[]) {
             auto res = BaselineRouters::compareAll(net, calc, "Scenario 2: Mumbai Traffic Spike (2.0x)");
             AUDIT_ASSERT(res[0].totalTrafficRouted == 15500.0 && res[3].totalTrafficRouted == 15500.0,
                          "Scenario 2", "All strategies route 100% of demand during regional spike (15,500 req/s)");
-            jsonScenarios.push_back(BaselineRouters::exportResultsJson("Scenario 2: Mumbai Traffic Spike (2.0x)", res));
         }
 
         // Scenario 3: Delhi Server Failure
@@ -1072,7 +632,6 @@ int main(int argc, char* argv[]) {
             auto res = BaselineRouters::compareAll(net, calc, "Scenario 3: Delhi Server Outage");
             AUDIT_ASSERT(res[0].serverLoads["Delhi Server"] == 0.0 && res[3].serverLoads["Delhi Server"] == 0.0,
                          "Scenario 3", "Zero traffic allocated to failed Delhi Server across all strategies");
-            jsonScenarios.push_back(BaselineRouters::exportResultsJson("Scenario 3: Delhi Server Outage", res));
         }
 
         // Scenario 4: Delhi Server Recovery
@@ -1083,7 +642,6 @@ int main(int argc, char* argv[]) {
             auto res = BaselineRouters::compareAll(net, calc, "Scenario 4: Delhi Server Recovery");
             AUDIT_ASSERT(res[0].serverLoads["Delhi Server"] > 0.0 && res[3].serverLoads["Delhi Server"] > 0.0,
                          "Scenario 4", "Traffic automatically re-admitted to Delhi Server upon recovery");
-            jsonScenarios.push_back(BaselineRouters::exportResultsJson("Scenario 4: Delhi Server Recovery", res));
         }
 
         // Scenario 5: Pune Network Congestion (+35 ms)
@@ -1093,7 +651,6 @@ int main(int argc, char* argv[]) {
             auto res = BaselineRouters::compareAll(net, calc, "Scenario 5: Pune Network Link Congestion (+35ms)");
             AUDIT_ASSERT(res[3].linkLoads["Pune->Pune Server"] == 0.0,
                          "Scenario 5", "MCMF intelligently diverts 100% of Pune traffic away from congested link");
-            jsonScenarios.push_back(BaselineRouters::exportResultsJson("Scenario 5: Pune Network Link Congestion (+35ms)", res));
         }
 
         // Scenario 6: Traffic Exceeding Total Edge Capacity (24,000 req/s vs 20,500 req/s edge cap)
@@ -1107,7 +664,6 @@ int main(int argc, char* argv[]) {
             double expectedSpill = 24000.0 - 20500.0; // 3500 req/s excess
             AUDIT_ASSERT(std::abs(res[3].originTrafficRouted - expectedSpill) < 1e-4,
                          "Scenario 6", "MCMF absorbs exactly max edge fleet capacity (20,500) and spills exactly 3,500 req/s to Origin");
-            jsonScenarios.push_back(BaselineRouters::exportResultsJson("Scenario 6: Demand Exceeding Edge Capacity (24k req/s)", res));
         }
 
         // Scenario 7: All Edge Servers Failed (Catastrophic Outage)
@@ -1118,9 +674,33 @@ int main(int argc, char* argv[]) {
             net.getServer("Delhi Server")->fail();
             net.getServer("Bangalore Server")->fail();
             auto res = BaselineRouters::compareAll(net, calc, "Scenario 7: Catastrophic Outage (All Edge Down)");
-            AUDIT_ASSERT(res[0].originTrafficRouted == 12000.0 && res[3].originTrafficRouted == 12000.0,
-                         "Scenario 7", "100% of demand safely routed to Origin fallback across all strategies");
-            jsonScenarios.push_back(BaselineRouters::exportResultsJson("Scenario 7: Catastrophic Outage (All Edge Down)", res));
+            bool originFull = true, restUnserved = true;
+            for (const auto& r : res) {
+                if (std::abs(r.originTrafficRouted - 6000.0) > 1e-4) originFull = false;
+                if (std::abs(r.unservedTraffic - 6000.0) > 1e-4) restUnserved = false;
+            }
+            AUDIT_ASSERT(originFull, "Scenario 7", "With all edge servers down, every strategy fills the Origin to exactly its capacity (6,000 req/s)");
+            AUDIT_ASSERT(restUnserved, "Scenario 7b", "The remaining 6,000 req/s are reported as unserved (Origin capacity is finite)");
+        }
+
+        // Scenario 9: Demand beyond total capacity -> max flow < demand
+        // Pune + Mumbai servers down, demand x1.45 (17,400 req/s). Reachable capacity:
+        // Delhi 4,500 + Bangalore 5,000 + Origin 6,000 = 15,500 req/s, so the maximum flow is exactly 15,500.
+        {
+            Network net = createFullSampleNetwork();
+            net.getServer("Pune Server")->fail();
+            net.getServer("Mumbai Server")->fail();
+            for (const auto& r : net.getRegions()) net.setRegionDemand(r.name, r.trafficDemand * 1.45);
+            StrategyResult mc = BaselineRouters::runMCMF(net, calc);
+            StrategyResult ek = BaselineRouters::runEdmondsKarp(net, calc);
+            AUDIT_ASSERT(std::abs(mc.totalTrafficRouted - 15500.0) < 1e-4,
+                         "Scenario 9", "MCMF delivers exactly the maximum possible flow (15,500 of 17,400 req/s)");
+            AUDIT_ASSERT(std::abs(mc.totalTrafficRouted - ek.totalTrafficRouted) < 1e-4,
+                         "Scenario 9b", "MCMF flow equals the Edmonds-Karp maximum flow (max-flow part verified)");
+            AUDIT_ASSERT(std::abs(mc.unservedTraffic - 1900.0) < 1e-4,
+                         "Scenario 9c", "Unserved traffic = demand - max flow = 1,900 req/s");
+            AUDIT_ASSERT(mc.totalRoutingCost <= ek.totalRoutingCost + 1e-6,
+                         "Scenario 9d", "At the same (maximum) flow, MCMF is no more expensive than Edmonds-Karp");
         }
 
         // Scenario 8: Cache-Hit Ratio Improvement
@@ -1131,20 +711,8 @@ int main(int argc, char* argv[]) {
             auto res = BaselineRouters::compareAll(net, calc, "Scenario 8: Cache Hit Ratio Improvement (0.98/0.99)");
             AUDIT_ASSERT(res[3].totalRoutingCost < 250000.0,
                          "Scenario 8", "High cache hit ratios successfully drive down overall CDN routing costs");
-            jsonScenarios.push_back(BaselineRouters::exportResultsJson("Scenario 8: Cache Hit Ratio Improvement (0.98/0.99)", res));
         }
 
-        // Save structured benchmark results for frontend dashboard consumption
-        std::ofstream jsonFile("benchmark_results.json");
-        if (jsonFile.is_open()) {
-            jsonFile << "[\n";
-            for (size_t i = 0; i < jsonScenarios.size(); ++i) {
-                jsonFile << jsonScenarios[i] << (i + 1 < jsonScenarios.size() ? ",\n" : "\n");
-            }
-            jsonFile << "]\n";
-            jsonFile.close();
-            std::cout << ">>> [Dashboard Export] Successfully saved 8 scenario results to 'benchmark_results.json'. <<<\n";
-        }
     }
 
     // =========================================================================
@@ -1156,7 +724,7 @@ int main(int argc, char* argv[]) {
     std::cout << "  TOTAL AUDIT TESTS EXECUTED : " << g_totalTests << "\n";
     std::cout << "  TOTAL TESTS PASSED         : " << g_passedTests << "\n";
     std::cout << "  TOTAL TESTS FAILED         : " << g_failedTests << "\n";
-    std::cout << "  AUDIT VERDICT              : " << (g_failedTests == 0 ? "[100% PASSED - ALL PHASES 1-8 VERIFIED]" : "[FAILURES DETECTED]") << "\n";
+    std::cout << "  AUDIT VERDICT              : " << (g_failedTests == 0 ? "[100% PASSED - ALL CHECKS VERIFIED]" : "[FAILURES DETECTED]") << "\n";
     std::cout << "========================================================================================\n\n";
 
     return (g_failedTests == 0) ? 0 : 1;

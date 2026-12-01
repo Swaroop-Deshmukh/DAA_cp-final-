@@ -113,18 +113,18 @@ def test_live_stress_mode_rerouting():
 
 
 def test_scenario_synchronization_with_inspector():
-    # Trigger scenario
-    sc_res = client.post("/api/scenarios/run", json={"scenario": "pune_congestion"})
-    assert sc_res.status_code == 200
-    
-    # Verify inspector has synchronized this exact state
-    insp_res = client.get("/api/inspector/latest")
-    assert insp_res.status_code == 200
-    insp_data = insp_res.json()
-    snapshot = insp_data["snapshot"]
-    assert "candidates_by_region" in snapshot
+    # Run the congestion scenario until the Pune link is congested (scenario tick 4)
+    client.post("/api/live/reset")
+    assert client.post("/api/live/scenario", json={"scenario": "link_congestion"}).status_code == 200
+    for _ in range(4):
+        client.post("/api/live/step")
+
+    # The inspector must show exactly this tick's state
+    snapshot = client.get("/api/inspector/latest").json()["snapshot"]
+    assert snapshot["scenario"]["phase"] == "Pune link congested"
+    assert snapshot["congestion_spec"] == "Pune:Pune Server:35.0"
     pune_cands = snapshot["candidates_by_region"]["Pune"]
+    pune_local = next(c for c in pune_cands if c["server"] == "Pune Server")
     mumbai_cand = next(c for c in pune_cands if c["server"] == "Mumbai Server")
-    assert mumbai_cand["flow_allocated"] == 2500.0
-
-
+    assert pune_local["flow_allocated"] == 0.0
+    assert mumbai_cand["flow_allocated"] == snapshot["demands"]["Pune"]

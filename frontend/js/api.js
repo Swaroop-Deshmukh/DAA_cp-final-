@@ -42,52 +42,13 @@ export const ApiService = {
     return this.request('/api/network');
   },
 
-  async getMetrics() {
-    return this.request('/api/metrics');
-  },
 
-  async runRouting(strategy = 'mcmf', scenario = 'normal', regionTraffic = null) {
-    const payload = { strategy, scenario };
-    if (regionTraffic) {
-      payload.region_traffic = regionTraffic;
-    }
-    return this.request('/api/routing/run', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
 
-  async runSimulation(eventType, target, value = 1.5, strategy = 'mcmf', secondaryTarget = 'Pune Server') {
-    const payload = { event_type: eventType, target, value, strategy, secondary_target: secondaryTarget };
-    return this.request('/api/simulation/run', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
 
-  async runScenario(scenarioId) {
-    return this.request('/api/scenarios/run', {
-      method: 'POST',
-      body: JSON.stringify({ scenario: scenarioId }),
-    });
-  },
 
-  async getBenchmarks(scenario = null) {
-    const url = scenario ? `/api/benchmarks?scenario=${encodeURIComponent(scenario)}` : '/api/benchmarks';
-    return this.request(url);
-  },
 
-  async getBenchmarkById(scenarioId) {
-    return this.request(`/api/benchmarks/${encodeURIComponent(scenarioId)}`);
-  },
 
-  async getCachePlacement(budgetMb = 350) {
-    return this.request(`/api/cache?budget=${budgetMb}`);
-  },
 
-  async getForecast(region = 'mumbai', periods = 5) {
-    return this.request(`/api/forecast?region=${encodeURIComponent(region)}&periods=${periods}`);
-  },
 
   // Live Simulation Controls
   async liveStart(mode = 'normal', speed = 1.0, strategy = 'Min-Cost Max-Flow', seed = 42) {
@@ -128,6 +89,21 @@ export const ApiService = {
   },
 
   // Routing Decision Inspector
+  async getScenarios() {
+    return this.request('/api/live/scenarios');
+  },
+
+  async startScenario(scenario) {
+    return this.request('/api/live/scenario', {
+      method: 'POST',
+      body: JSON.stringify({ scenario }),
+    });
+  },
+
+  async benchmarkSnapshot(tick = null) {
+    return this.request(`/api/inspector/benchmark${tick !== null && tick !== undefined ? `?tick=${tick}` : ''}`);
+  },
+
   async getInspectorHistory() {
     return this.request('/api/inspector/history');
   },

@@ -12,15 +12,10 @@ include_directories(include)
 # Define source files
 set(SOURCES
     src/Network.cpp
-    src/Simulator.cpp
     src/CostCalculator.cpp
     src/Graph.cpp
     src/Algorithms.cpp
-    src/FailureHandler.cpp
-    src/Router.cpp
     src/EdmondsKarp.cpp
-    src/CacheOptimizer.cpp
-    src/DemandForecaster.cpp
     src/BaselineRouters.cpp
     main.cpp
 )

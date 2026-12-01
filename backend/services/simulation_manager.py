@@ -1,172 +1,156 @@
 """
 Continuous Real-Time Simulation Manager
-Generates realistic dynamic CDN traffic, coordinates network state changes,
-applies intelligent replanning policies, executes C++ routing algorithms,
-and streams telemetry to connected WebSocket clients.
+
+One tick (default: every 1 s) does the following:
+  1. Generate new regional demand (smooth daily wave + small correlated noise).
+  2. Apply the active scenario phase (surge / outage / congestion / cache change)
+     plus any events the user injected by hand.
+  3. Decide how to route (see backend/services/decision.py):
+       - hard change (failure, recovery, congestion, new algorithm) -> full MCMF re-optimisation
+       - otherwise compare "keep current routes" vs "best possible routes" (both solved by C++)
+         and only change routes if that saves more than 3 %.
+  4. Record an immutable snapshot (inputs + engine output + explanation) in history so the
+     Inspector can freeze and replay exactly this decision.
+  5. Stream the tick to all WebSocket clients.
 """
 
 import asyncio
 import collections
-import math
-import random
 import time
-from typing import Dict, Any, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
+
 from fastapi import WebSocket
+
 from backend.services.cpp_engine import cpp_engine
+from backend.services.decision import (
+    HOLD_COST_GAP,
+    active_routes,
+    allowed_routes_spec,
+    build_explanation,
+    congestion_to_spec,
+    detect_changes,
+    parse_congestion_spec,
+    region_route_table,
+    regional_latency,
+)
+from backend.services.network_spec import (
+    BASE_DEMANDS,
+    EDGE_SERVERS,
+    LINKS_SPEC,
+    REGIONS,
+    SERVERS_SPEC,
+    origin_path_unit_cost,
+)
+from backend.services.scenarios import SCENARIOS, STRESS_PLAYLIST, TrafficGenerator, list_scenarios
 
-
-def parse_congested_links(congested_links: List[str]) -> str:
-    """Parses C++ congested link strings (e.g. 'Pune->Pune Server (+35.000000ms)') into spec format."""
-    if not congested_links:
-        return "none"
-    for item in congested_links:
-        if "->" in item and "(+" in item:
-            parts = item.split("->")
-            reg = parts[0].strip()
-            rest = parts[1]
-            server_part = rest.split("(+")[0].strip()
-            delay_part = rest.split("(+")[1].replace("ms)", "").strip()
-            try:
-                return f"{reg}:{server_part}:{float(delay_part):.1f}"
-            except Exception:
-                return f"{reg}:{server_part}:35.0"
-    return "none"
-
-
-# Canonical CDN Fleet & Interconnect Link Specifications (Single Source of Truth)
-SERVERS_SPEC = {
-    "Pune Server": {"capacity": 5000.0, "is_origin": False},
-    "Mumbai Server": {"capacity": 6000.0, "is_origin": False},
-    "Delhi Server": {"capacity": 4500.0, "is_origin": False},
-    "Bangalore Server": {"capacity": 5000.0, "is_origin": False},
-    "Origin Server": {"capacity": 999999.0, "is_origin": True},
-}
-
-LINKS_SPEC = {
-    ("Pune", "Pune Server"): {"base_latency": 5.0, "cost": 1.0, "bw_capacity": 4000.0, "hit_ratio": 0.85},
-    ("Pune", "Mumbai Server"): {"base_latency": 12.0, "cost": 1.2, "bw_capacity": 4000.0, "hit_ratio": 0.80},
-    ("Pune", "Delhi Server"): {"base_latency": 32.0, "cost": 2.5, "bw_capacity": 3000.0, "hit_ratio": 0.70},
-    ("Pune", "Bangalore Server"): {"base_latency": 22.0, "cost": 1.8, "bw_capacity": 3500.0, "hit_ratio": 0.75},
-    ("Pune", "Origin Server"): {"base_latency": 100.0, "cost": 5.0, "bw_capacity": 99999.0, "hit_ratio": 0.0},
-
-    ("Mumbai", "Pune Server"): {"base_latency": 12.0, "cost": 1.2, "bw_capacity": 4000.0, "hit_ratio": 0.80},
-    ("Mumbai", "Mumbai Server"): {"base_latency": 4.0, "cost": 1.0, "bw_capacity": 5000.0, "hit_ratio": 0.90},
-    ("Mumbai", "Delhi Server"): {"base_latency": 28.0, "cost": 2.2, "bw_capacity": 3500.0, "hit_ratio": 0.70},
-    ("Mumbai", "Bangalore Server"): {"base_latency": 24.0, "cost": 1.9, "bw_capacity": 3500.0, "hit_ratio": 0.75},
-    ("Mumbai", "Origin Server"): {"base_latency": 100.0, "cost": 5.0, "bw_capacity": 99999.0, "hit_ratio": 0.0},
-
-    ("Delhi", "Pune Server"): {"base_latency": 32.0, "cost": 2.5, "bw_capacity": 3000.0, "hit_ratio": 0.70},
-    ("Delhi", "Mumbai Server"): {"base_latency": 28.0, "cost": 2.2, "bw_capacity": 3500.0, "hit_ratio": 0.75},
-    ("Delhi", "Delhi Server"): {"base_latency": 6.0, "cost": 1.0, "bw_capacity": 4500.0, "hit_ratio": 0.85},
-    ("Delhi", "Bangalore Server"): {"base_latency": 42.0, "cost": 3.0, "bw_capacity": 2500.0, "hit_ratio": 0.65},
-    ("Delhi", "Origin Server"): {"base_latency": 100.0, "cost": 5.0, "bw_capacity": 99999.0, "hit_ratio": 0.0},
-
-    ("Bangalore", "Pune Server"): {"base_latency": 22.0, "cost": 1.8, "bw_capacity": 3500.0, "hit_ratio": 0.75},
-    ("Bangalore", "Mumbai Server"): {"base_latency": 24.0, "cost": 1.9, "bw_capacity": 3500.0, "hit_ratio": 0.75},
-    ("Bangalore", "Delhi Server"): {"base_latency": 42.0, "cost": 3.0, "bw_capacity": 2500.0, "hit_ratio": 0.65},
-    ("Bangalore", "Bangalore Server"): {"base_latency": 5.0, "cost": 1.0, "bw_capacity": 4500.0, "hit_ratio": 0.88},
-    ("Bangalore", "Origin Server"): {"base_latency": 100.0, "cost": 5.0, "bw_capacity": 99999.0, "hit_ratio": 0.0},
-
-    ("Hyderabad", "Pune Server"): {"base_latency": 16.0, "cost": 1.4, "bw_capacity": 3000.0, "hit_ratio": 0.80},
-    ("Hyderabad", "Mumbai Server"): {"base_latency": 20.0, "cost": 1.6, "bw_capacity": 3000.0, "hit_ratio": 0.75},
-    ("Hyderabad", "Delhi Server"): {"base_latency": 35.0, "cost": 2.6, "bw_capacity": 2500.0, "hit_ratio": 0.65},
-    ("Hyderabad", "Bangalore Server"): {"base_latency": 15.0, "cost": 1.3, "bw_capacity": 3500.0, "hit_ratio": 0.82},
-    ("Hyderabad", "Origin Server"): {"base_latency": 100.0, "cost": 5.0, "bw_capacity": 99999.0, "hit_ratio": 0.0},
-}
+MCMF = "Min-Cost Max-Flow"
+ALL_STRATEGIES = [MCMF, "Greedy Cost", "Nearest Server", "Round Robin", "Edmonds-Karp"]
+MANUAL_SPIKE_DECAY = 0.93   # an injected spike fades back to normal over ~30 ticks
+STRESS_SKIP_LEAD_IN = 4     # stress mode jumps straight to each scenario's event
 
 class ContinuousSimulationManager:
     def __init__(self):
-        # Simulation lifecycle
-        self.status: str = "stopped"  # "stopped", "running", "paused"
-        self.mode: str = "normal"      # "normal" or "stress"
-        self.speed: float = 1.0        # 1.0 = 1s, 2.0 = 0.5s, 5.0 = 0.2s
-        self.strategy: str = "Min-Cost Max-Flow"
+        self.status: str = "stopped"   # "stopped" | "running" | "paused"
+        self.mode: str = "normal"      # "normal" (one scenario) | "stress" (scenario playlist, noisier traffic)
+        self.speed: float = 1.0        # ticks per second
+        self.strategy: str = MCMF
         self.seed: int = 42
-        self.step: int = 0
-        self.sim_time_sec: int = 0
+        self.auto_pause: bool = False  # pause automatically when the router changes routes
 
-        # Background task & locking
         self._task: Optional[asyncio.Task] = None
-        self._lock = asyncio.Lock()
+        self._lock = asyncio.Lock()        # protects lifecycle changes
+        self._step_lock = asyncio.Lock()   # one tick at a time
         self._active_connections: Set[WebSocket] = set()
 
-        # Bounded decision history for Inspection & Time-Travel (Max 100 snapshots)
-        self.history: collections.deque = collections.deque(maxlen=100)
+        # Bounded decision history for the Inspector (frozen snapshots)
+        self.history: collections.deque = collections.deque(maxlen=150)
+        self.traffic = TrafficGenerator(self.seed)
+        self._reset_state()
 
-        # Base regional nominal demands
-        self.base_demands = {
-            "Pune": 2500.0,
-            "Mumbai": 3500.0,
-            "Delhi": 2000.0,
-            "Bangalore": 2500.0,
-            "Hyderabad": 1500.0,
-        }
+    # ------------------------------------------------------------------ state
+    def _reset_state(self):
+        self.step = 0
+        self.sim_time_sec = 0
+        self.scenario_key = "normal"
+        self.scenario_tick = 0
+        self.playlist_idx = 0
+        self.scenario_phase = SCENARIOS["normal"].state(0).phase
+        self.scenario_narration = SCENARIOS["normal"].state(0).narration
 
-        # Network condition state
-        self.rng = random.Random(self.seed)
-        self.current_demands: Dict[str, float] = dict(self.base_demands)
+        # manual (user-injected) overrides, layered on top of the scenario
+        self.manual_failed: Set[str] = set()
+        self.manual_up: Set[str] = set()   # servers forced back up while a scenario has them down
+        self.manual_congestion: Dict[Tuple[str, str], float] = {}
+        self.manual_mult: Dict[str, float] = {}
+
+        self.inputs: Optional[Dict[str, Any]] = None       # inputs used for the latest decision
+        self.last_routing_result: Optional[Dict[str, Any]] = None
+        self.last_plan_demands: Optional[Dict[str, float]] = None
+        self.last_decision: Optional[Dict[str, Any]] = None
+        self.last_explanation: Optional[Dict[str, Any]] = None
+        self.previous_cost: float = 0.0
+        self.history.clear()
+
+        # Back-compat mirrors (used by status endpoints / older callers)
+        self.current_demands: Dict[str, float] = dict(BASE_DEMANDS)
         self.failed_servers: List[str] = []
         self.congestion_spec: str = "none"
         self.cache_hit_ratio: Optional[float] = None
+        self.last_decision_reason: str = "RESET"
 
-        # Replanning memory & hysteresis
-        self.last_demands: Dict[str, float] = dict(self.base_demands)
-        self.last_failed_servers: List[str] = []
-        self.last_congestion: str = "none"
-        self.last_routing_result: Optional[Dict[str, Any]] = None
-        self.last_decision_reason: str = "INITIAL_PLAN"
-        self.previous_cost: float = 0.0
-
+    # ------------------------------------------------------------- websocket
     async def connect_client(self, websocket: WebSocket):
         await websocket.accept()
         self._active_connections.add(websocket)
-        # Send current status snapshot immediately upon connection
-        snapshot = self.get_telemetry_snapshot()
-        await websocket.send_json({"type": "INIT_STATE", "data": snapshot})
+        await websocket.send_json({"type": "INIT_STATE", "data": self.get_telemetry_snapshot()})
 
     def disconnect_client(self, websocket: WebSocket):
         self._active_connections.discard(websocket)
 
     async def broadcast(self, message: Dict[str, Any]):
-        dead_connections = set()
+        dead = set()
         for ws in self._active_connections:
             try:
                 await ws.send_json(message)
             except Exception:
-                dead_connections.add(ws)
-        self._active_connections.difference_update(dead_connections)
+                dead.add(ws)
+        self._active_connections.difference_update(dead)
 
-    async def start(self, mode: str = "normal", speed: float = 1.0, strategy: str = "Min-Cost Max-Flow", seed: int = 42):
+    async def _broadcast_status(self, note: Optional[str] = None):
+        await self.broadcast({"type": "STATUS_CHANGE", "status": self.status, "data": self.get_status(), "note": note})
+
+    # -------------------------------------------------------------- lifecycle
+    async def start(self, mode: str = "normal", speed: float = 1.0, strategy: str = MCMF, seed: int = 42):
         async with self._lock:
             if self.status == "running":
                 return self.get_status()
-
-            self.mode = mode
+            if self.status == "stopped":
+                self.seed = seed
+                self.traffic.reset(seed)
+                if mode != self.mode:
+                    self._enter_mode(mode)
             self.speed = max(0.5, min(10.0, speed))
             self.strategy = strategy
-            self.seed = seed
-            self.rng = random.Random(self.seed)
             self.status = "running"
-
             if self._task is None or self._task.done():
                 self._task = asyncio.create_task(self._simulation_loop())
-
+        await self._broadcast_status()
         return self.get_status()
 
     async def pause(self):
         async with self._lock:
             if self.status == "running":
                 self.status = "paused"
-        await self.broadcast({"type": "STATUS_CHANGE", "status": self.status})
+        await self._broadcast_status()
         return self.get_status()
 
     async def resume(self):
         async with self._lock:
-            if self.status == "paused":
+            if self.status in ("paused", "stopped"):
                 self.status = "running"
                 if self._task is None or self._task.done():
                     self._task = asyncio.create_task(self._simulation_loop())
-        await self.broadcast({"type": "STATUS_CHANGE", "status": self.status})
+        await self._broadcast_status()
         return self.get_status()
 
     async def reset(self):
@@ -174,288 +158,503 @@ class ContinuousSimulationManager:
             self.status = "stopped"
             if self._task and not self._task.done():
                 self._task.cancel()
-                self._task = None
-
-            self.step = 0
-            self.sim_time_sec = 0
+            self._task = None
             self.mode = "normal"
-            self.strategy = "Min-Cost Max-Flow"
-            self.rng = random.Random(self.seed)
-            self.current_demands = dict(self.base_demands)
-            self.failed_servers = []
-            self.congestion_spec = "none"
-            self.cache_hit_ratio = None
-            self.last_demands = dict(self.base_demands)
-            self.last_failed_servers = []
-            self.last_congestion = "none"
-            self.last_routing_result = None
-            self.last_decision_reason = "RESET"
-            self.previous_cost = 0.0
-            self.history.clear()
-
-        snapshot = self.get_telemetry_snapshot()
-        await self.broadcast({"type": "RESET_STATE", "data": snapshot})
+            self.strategy = MCMF
+            self.traffic.reset(self.seed)
+            self._reset_state()
+        await self.broadcast({"type": "RESET_STATE", "data": self.get_telemetry_snapshot()})
         return self.get_status()
 
-    async def update_config(self, mode: Optional[str] = None, speed: Optional[float] = None, strategy: Optional[str] = None):
-        replan_needed = False
+    def _enter_mode(self, mode: str):
+        self.mode = mode
+        self.manual_failed.clear()
+        self.manual_up.clear()
+        self.manual_congestion.clear()
+        self.manual_mult.clear()
+        if mode == "stress":
+            self.playlist_idx = 0
+            self.scenario_key = STRESS_PLAYLIST[0]
+            self.scenario_tick = STRESS_SKIP_LEAD_IN
+        else:
+            self.scenario_key = "normal"
+            self.scenario_tick = 0
+
+    async def update_config(self, mode: Optional[str] = None, speed: Optional[float] = None,
+                            strategy: Optional[str] = None, auto_pause: Optional[bool] = None):
+        replan = False
         async with self._lock:
             if mode:
-                self.mode = mode
-                if mode == "stress":
-                    # Force stress cycle to begin at phase 0 immediately
-                    self.step = 0
-                elif mode == "normal":
-                    self.failed_servers.clear()
-                    self.congestion_spec = "none"
-                    for reg, base in self.base_demands.items():
-                        self.current_demands[reg] = float(base)
-                replan_needed = True
+                self._enter_mode(mode)
+                replan = True
             if speed:
                 self.speed = max(0.5, min(10.0, speed))
-            if strategy:
+            if strategy and strategy != self.strategy:
                 self.strategy = strategy
-                replan_needed = True
-
-        if replan_needed:
+                replan = True
+            if auto_pause is not None:
+                self.auto_pause = bool(auto_pause)
+        if replan:
             await self._step()
-
         await self.broadcast({"type": "CONFIG_CHANGE", "data": self.get_status()})
         return self.get_status()
+
+    async def set_scenario(self, key: str) -> Dict[str, Any]:
+        """Start a scripted scenario from its beginning (normal-mode traffic)."""
+        if key not in SCENARIOS:
+            raise ValueError(f"Unknown scenario '{key}'")
+        async with self._lock:
+            self._enter_mode("normal")
+            self.scenario_key = key
+            self.scenario_tick = 0
+        await self._step()
+        await self.broadcast({"type": "CONFIG_CHANGE", "data": self.get_status()})
+        return self.get_status()
+
+    def list_scenarios(self) -> List[Dict[str, Any]]:
+        return list_scenarios()
+
+    # ------------------------------------------------------- manual events
+    @staticmethod
+    def _default_congested_server(region: str) -> str:
+        local = f"{region} Server"
+        if local in EDGE_SERVERS:
+            return local
+        # region without its own server (Hyderabad): congest its cheapest edge link
+        return min(EDGE_SERVERS, key=lambda s: LINKS_SPEC[(region, s)]["base_latency"])
 
     async def inject_event(self, event_type: str, target: str, value: float = 1.0):
         async with self._lock:
             if event_type in ("server_failure", "fail"):
-                if target not in self.failed_servers:
-                    self.failed_servers.append(target)
+                self.manual_up.discard(target)
+                self.manual_failed.add(target)
             elif event_type in ("server_recovery", "recover"):
-                if target in self.failed_servers:
-                    self.failed_servers.remove(target)
+                self.manual_failed.discard(target)
+                self.manual_up.add(target)
             elif event_type in ("traffic_spike", "spike"):
-                if target in self.current_demands:
-                    self.current_demands[target] *= value
+                if target in REGIONS:
+                    self.manual_mult[target] = self.manual_mult.get(target, 1.0) * max(0.1, float(value))
             elif event_type == "congestion":
-                self.congestion_spec = f"{target}:Pune Server:{value}"
-
+                region, _, server = target.partition(":")
+                server = server or self._default_congested_server(region)
+                if (region, server) in LINKS_SPEC:
+                    if value and value > 0:
+                        self.manual_congestion[(region, server)] = float(value)
+                    else:
+                        self.manual_congestion.pop((region, server), None)
+            elif event_type == "clear_congestion":
+                self.manual_congestion.clear()
+            elif event_type == "clear_events":
+                self.manual_failed.clear()
+                self.manual_up.clear()
+                self.manual_congestion.clear()
+                self.manual_mult.clear()
         await self._step()
         return {"status": "injected", "event": event_type, "target": target, "value": value}
 
-    async def apply_scenario(self, scenario_name: str, strategy: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Executes a pre-configured operational scenario via C++, synchronizes continuous simulation state,
-        records full decision trace into history, and broadcasts live telemetry.
-        """
-        strat = strategy or self.strategy
-        routing_result = await asyncio.to_thread(
-            cpp_engine.run_scenario,
-            scenario_name,
-            strat
-        )
+    # ------------------------------------------------------------ the tick
+    def _next_inputs(self) -> Dict[str, Any]:
+        """Advance the clock and build this tick's network state."""
+        self.step += 1
+        self.sim_time_sec += 1
 
-        async with self._lock:
-            self.strategy = strat
-            self.step += 1
-            self.sim_time_sec += 1
+        scen = SCENARIOS[self.scenario_key]
+        st = scen.state(self.scenario_tick)
+        self.scenario_phase, self.scenario_narration = st.phase, st.narration
+        scenario_info = {
+            "key": scen.key, "title": scen.title, "summary": scen.summary,
+            "tick": self.scenario_tick, "duration": scen.duration,
+            "phase": st.phase, "narration": st.narration, "mode": self.mode,
+        }
 
-            demands = routing_result.get("regionalDemands", {})
-            if demands:
-                self.current_demands = {k: float(v) for k, v in demands.items()}
-            self.failed_servers = list(routing_result.get("failedServers", []))
+        base = self.traffic.next_base_demands(self.sim_time_sec, self.mode)
+        demands = {}
+        for r in REGIONS:
+            m = st.demand_mult.get(r, 1.0) * self.manual_mult.get(r, 1.0)
+            demands[r] = float(round(base[r] * m))
+        failed = sorted((set(st.failed) | self.manual_failed) - self.manual_up)
+        congestion = dict(st.congestion)
+        congestion.update(self.manual_congestion)
+        cache = st.cache_override
 
-            congested = routing_result.get("congestedLinks", [])
-            self.congestion_spec = parse_congested_links(congested)
-            if scenario_name == "pune_congestion" and self.congestion_spec == "none":
-                self.congestion_spec = "Pune:Pune Server:35.0"
-
-            if scenario_name == "cache_improvement":
-                self.cache_hit_ratio = 0.98
+        # advance scenario clock / decay manual spikes for the next tick
+        self.scenario_tick += 1
+        if scen.duration is not None and self.scenario_tick >= scen.duration:
+            if self.mode == "stress":
+                self.playlist_idx = (self.playlist_idx + 1) % len(STRESS_PLAYLIST)
+                self.scenario_key = STRESS_PLAYLIST[self.playlist_idx]
+                self.scenario_tick = STRESS_SKIP_LEAD_IN
             else:
-                self.cache_hit_ratio = None
+                self.scenario_key = "normal"
+                self.scenario_tick = 0
+        for r in list(self.manual_mult):
+            m = 1.0 + (self.manual_mult[r] - 1.0) * MANUAL_SPIKE_DECAY
+            if abs(m - 1.0) < 0.01:
+                del self.manual_mult[r]
+            else:
+                self.manual_mult[r] = m
 
-            decision = f"SCENARIO_{scenario_name.upper()}"
-            self.last_decision_reason = decision
-
-            current_cost = routing_result.get("totalRoutingCost", 0.0)
-            self.previous_cost = current_cost
-            self.last_demands = dict(self.current_demands)
-            self.last_failed_servers = list(self.failed_servers)
-            self.last_congestion = self.congestion_spec
-            self.last_routing_result = routing_result
-
-            candidates = self.compute_candidates_matrix(
-                self.current_demands,
-                self.failed_servers,
-                self.congestion_spec,
-                routing_result,
-                self.cache_hit_ratio
-            )
-
-            snapshot = {
-                "snapshot_id": f"snap_t{self.step}_{int(time.time())}",
-                "tick": self.step,
-                "sim_time_sec": self.sim_time_sec,
-                "timestamp": time.time(),
-                "strategy": self.strategy,
-                "mode": self.mode,
-                "demands": dict(self.current_demands),
-                "total_demand": sum(self.current_demands.values()),
-                "failed_servers": list(self.failed_servers),
-                "congestion_spec": self.congestion_spec,
-                "cache_hit_ratio": self.cache_hit_ratio,
-                "decision_reason": decision,
-                "previous_allocation": [],
-                "new_allocation": routing_result.get("allocations", []),
-                "routing": routing_result,
-                "candidates_by_region": candidates,
-                "serverLoads": routing_result.get("serverLoads", {}),
-                "serverUtilPct": routing_result.get("serverUtilPct", {}),
-                "linkLoads": routing_result.get("linkLoads", {}),
-                "linkUtilPct": routing_result.get("linkUtilPct", {}),
-                "origin_spillover": routing_result.get("originTrafficRouted", 0.0),
-                "total_cost": routing_result.get("totalRoutingCost", 0.0),
-                "average_latency": routing_result.get("averageLatencyMs", 0.0),
-                "average_cost_per_req": routing_result.get("averageRoutingCostPerReq", 0.0),
-            }
-            self.history.append(snapshot)
-
-        tick_payload = {
-            "type": "LIVE_TICK",
-            "data": {
-                "step": self.step,
-                "sim_time_sec": self.sim_time_sec,
-                "status": self.status,
-                "mode": self.mode,
-                "strategy": self.strategy,
-                "demands": dict(self.current_demands),
-                "total_demand": sum(self.current_demands.values()),
-                "total_routed": routing_result.get("totalTrafficRouted", 0.0),
-                "origin_spillover": routing_result.get("originTrafficRouted", 0.0),
-                "unserved_demand": routing_result.get("unservedTraffic", 0.0),
-                "total_cost": routing_result.get("totalRoutingCost", 0.0),
-                "cost_delta": 0.0,
-                "average_latency": routing_result.get("averageLatencyMs", 0.0),
-                "solve_time_us": routing_result.get("executionTimeMicroseconds", 0),
-                "decision_reason": decision,
-                "allocations": routing_result.get("allocations", []),
-                "server_loads": routing_result.get("serverLoads", {}),
-                "server_util_pct": routing_result.get("serverUtilPct", {}),
-                "link_loads": routing_result.get("linkLoads", {}),
-                "link_util_pct": routing_result.get("linkUtilPct", {}),
-                "failed_servers": list(self.failed_servers),
-                "congestion_spec": self.congestion_spec,
-            }
+        return {
+            "demands": demands,
+            "failed": failed,
+            "congestion": congestion,
+            "cache_override": cache,
+            "strategy": self.strategy,
+            "scenario": scenario_info,
         }
-        await self.broadcast(tick_payload)
-        return routing_result
 
-    async def inject_and_run(
-        self,
-        event_type: str,
-        target: str,
-        value: float,
-        strategy: str,
-        secondary_target: str = "Pune Server"
-    ) -> Dict[str, Any]:
-        """
-        Executes a dynamic simulation event on C++, updates continuous simulation state & history,
-        and broadcasts live telemetry to clients.
-        """
-        routing_result = await asyncio.to_thread(
-            cpp_engine.run_simulation,
-            event_type,
-            target,
-            value,
-            strategy,
-            secondary_target
+    async def _solve(self, inp: Dict[str, Any], allowed: Optional[str] = None, trace: bool = False,
+                     strategy: Optional[str] = None) -> Dict[str, Any]:
+        return await asyncio.to_thread(
+            cpp_engine.run_dynamic,
+            strategy or inp["strategy"],
+            inp["demands"],
+            inp["failed"],
+            congestion_to_spec(inp["congestion"]),
+            inp["cache_override"],
+            trace,
+            allowed,
         )
 
-        async with self._lock:
-            self.strategy = strategy
-            self.step += 1
-            self.sim_time_sec += 1
+    async def _step(self):
+        """Executes one simulation tick: new inputs -> routing decision -> snapshot -> broadcast."""
+        async with self._step_lock:
+            inp = self._next_inputs()
+            snapshot = await self._decide_and_record(inp)
 
-            demands = routing_result.get("regionalDemands", {})
-            if demands:
-                self.current_demands = {k: float(v) for k, v in demands.items()}
-            self.failed_servers = list(routing_result.get("failedServers", []))
-            congested = routing_result.get("congestedLinks", [])
-            self.congestion_spec = parse_congested_links(congested)
+        await self.broadcast({"type": "LIVE_TICK", "data": self._tick_payload(snapshot)})
 
-            decision = f"INJECT_{event_type.upper()}_{target.upper()}"
-            self.last_decision_reason = decision
+        if self.auto_pause and self.status == "running" and snapshot["decision"]["action"] == "REROUTE":
+            self.status = "paused"
+            await self._broadcast_status(note=f"Auto-paused at tick {snapshot['tick']}: {snapshot['explanation']['headline']}")
+        return snapshot
 
-            current_cost = routing_result.get("totalRoutingCost", 0.0)
-            self.previous_cost = current_cost
-            self.last_demands = dict(self.current_demands)
-            self.last_failed_servers = list(self.failed_servers)
-            self.last_congestion = self.congestion_spec
-            self.last_routing_result = routing_result
+    async def _decide_and_record(self, inp: Dict[str, Any]) -> Dict[str, Any]:
+        prev_inputs, prev_routing = self.inputs, self.last_routing_result
+        changes = detect_changes(prev_inputs, inp, self.last_plan_demands)
 
-            candidates = self.compute_candidates_matrix(
-                self.current_demands,
-                self.failed_servers,
-                self.congestion_spec,
-                routing_result,
-                self.cache_hit_ratio
-            )
+        optimal = await self._solve(inp)
+        adopted, allowed, hold_check = optimal, None, None
 
-            snapshot = {
-                "snapshot_id": f"snap_t{self.step}_{int(time.time())}",
-                "tick": self.step,
-                "sim_time_sec": self.sim_time_sec,
-                "timestamp": time.time(),
-                "strategy": self.strategy,
-                "mode": self.mode,
-                "demands": dict(self.current_demands),
-                "total_demand": sum(self.current_demands.values()),
-                "failed_servers": list(self.failed_servers),
-                "congestion_spec": self.congestion_spec,
-                "cache_hit_ratio": self.cache_hit_ratio,
-                "decision_reason": decision,
-                "previous_allocation": [],
-                "new_allocation": routing_result.get("allocations", []),
-                "routing": routing_result,
-                "candidates_by_region": candidates,
-                "serverLoads": routing_result.get("serverLoads", {}),
-                "serverUtilPct": routing_result.get("serverUtilPct", {}),
-                "linkLoads": routing_result.get("linkLoads", {}),
-                "linkUtilPct": routing_result.get("linkUtilPct", {}),
-                "origin_spillover": routing_result.get("originTrafficRouted", 0.0),
-                "total_cost": routing_result.get("totalRoutingCost", 0.0),
-                "average_latency": routing_result.get("averageLatencyMs", 0.0),
-                "average_cost_per_req": routing_result.get("averageRoutingCostPerReq", 0.0),
+        # Route-stability check (MCMF only): can we keep the routes we already use?
+        if inp["strategy"] == MCMF and not changes["hard"] and prev_routing is not None:
+            current = active_routes(prev_routing)
+            spec = allowed_routes_spec(current)
+            held = await self._solve(inp, allowed=spec)
+            opt_cost = optimal.get("totalRoutingCost", 0.0)
+            held_cost = held.get("totalRoutingCost", 0.0)
+            gap = (held_cost - opt_cost) / opt_cost if opt_cost > 0 else 0.0
+            kept = gap <= HOLD_COST_GAP and held.get("unservedTraffic", 0.0) <= optimal.get("unservedTraffic", 0.0) + 0.5
+            hold_check = {
+                "optimal_cost": round(opt_cost, 2),
+                "held_cost": round(held_cost, 2),
+                "gap_pct": round(gap * 100.0, 3),
+                "threshold_pct": HOLD_COST_GAP * 100.0,
+                "kept": kept,
+                "routes_checked": [f"{r} -> {s}" for r, s in current],
             }
-            self.history.append(snapshot)
+            if kept:
+                adopted, allowed = held, spec
 
-        tick_payload = {
-            "type": "LIVE_TICK",
-            "data": {
-                "step": self.step,
-                "sim_time_sec": self.sim_time_sec,
-                "status": self.status,
-                "mode": self.mode,
-                "strategy": self.strategy,
-                "demands": dict(self.current_demands),
-                "total_demand": sum(self.current_demands.values()),
-                "total_routed": routing_result.get("totalTrafficRouted", 0.0),
-                "origin_spillover": routing_result.get("originTrafficRouted", 0.0),
-                "unserved_demand": routing_result.get("unservedTraffic", 0.0),
-                "total_cost": routing_result.get("totalRoutingCost", 0.0),
-                "cost_delta": 0.0,
-                "average_latency": routing_result.get("averageLatencyMs", 0.0),
-                "solve_time_us": routing_result.get("executionTimeMicroseconds", 0),
-                "decision_reason": decision,
-                "allocations": routing_result.get("allocations", []),
-                "server_loads": routing_result.get("serverLoads", {}),
-                "server_util_pct": routing_result.get("serverUtilPct", {}),
-                "link_loads": routing_result.get("linkLoads", {}),
-                "link_util_pct": routing_result.get("linkUtilPct", {}),
-                "failed_servers": list(self.failed_servers),
-                "congestion_spec": self.congestion_spec,
-            }
+        old_routes = set(active_routes(prev_routing)) if prev_routing else set()
+        new_routes = set(active_routes(adopted))
+        if prev_routing is None:
+            action = "INITIAL_PLAN"
+        elif new_routes != old_routes:
+            action = "REROUTE"          # the set of routes in use changed (incl. Origin starting/stopping)
+        elif hold_check and hold_check["kept"]:
+            action = "HOLD"             # same routes, only volumes changed
+        else:
+            action = "REOPTIMIZED"      # full re-optimisation, but it picked the same routes
+
+        if action != "HOLD":
+            self.last_plan_demands = dict(inp["demands"])
+
+        explanation = build_explanation(
+            action=action, strategy=inp["strategy"], changes=changes,
+            prev_in=prev_inputs, cur_in=inp, prev_routing=prev_routing,
+            routing=adopted, hold_check=hold_check,
+        )
+        cong_spec = congestion_to_spec(inp["congestion"])
+        reason_code = action if action in ("HOLD", "INITIAL_PLAN") else \
+            f"{action}:{changes['hard'][0]['type'] if changes['hard'] else (changes['notes'][0]['type'] if changes['notes'] else 'COST_GAP')}"
+        decision = {
+            "action": action,
+            "reason_code": reason_code,
+            "triggers": changes["hard"],
+            "notes": changes["notes"],
+            "hold_check": hold_check,
+            "allowed_routes": allowed,
+            "routes_before": sorted(f"{r} -> {s}" for r, s in old_routes),
+            "routes_after": sorted(f"{r} -> {s}" for r, s in new_routes),
         }
-        await self.broadcast(tick_payload)
-        return routing_result
+
+        cost = adopted.get("totalRoutingCost", 0.0)
+        cost_delta = cost - self.previous_cost if self.previous_cost > 0 else 0.0
+        snapshot = self._build_snapshot(inp, adopted, decision, explanation, cost_delta)
+        self.history.append(snapshot)
+
+        # commit
+        self.inputs = inp
+        self.last_routing_result = adopted
+        self.last_decision = decision
+        self.last_explanation = explanation
+        self.previous_cost = cost
+        self.current_demands = dict(inp["demands"])
+        self.failed_servers = list(inp["failed"])
+        self.congestion_spec = cong_spec
+        self.cache_hit_ratio = inp["cache_override"]
+        self.last_decision_reason = reason_code
+        return snapshot
+
+    def _build_snapshot(self, inp, routing, decision, explanation, cost_delta) -> Dict[str, Any]:
+        cong_spec = congestion_to_spec(inp["congestion"])
+        candidates = self.compute_candidates_matrix(
+            inp["demands"], inp["failed"], cong_spec, routing, inp["cache_override"])
+        now = time.time()
+        return {
+            "snapshot_id": f"snap_t{self.step}_{int(now)}",
+            "tick": self.step,
+            "sim_time_sec": self.sim_time_sec,
+            "timestamp": now,
+            "strategy": inp["strategy"],
+            "mode": self.mode,
+            "scenario": inp["scenario"],
+            "demands": dict(inp["demands"]),
+            "total_demand": sum(inp["demands"].values()),
+            "failed_servers": list(inp["failed"]),
+            "congestion_spec": cong_spec,
+            "congested_links": [{"region": r, "server": s, "delay_ms": d} for (r, s), d in sorted(inp["congestion"].items())],
+            "cache_hit_ratio": inp["cache_override"],
+            "decision_reason": decision["reason_code"],
+            "decision": decision,
+            "explanation": explanation,
+            "new_allocation": routing.get("allocations", []),
+            "routing": routing,
+            "candidates_by_region": candidates,
+            "region_routes": region_route_table(routing, inp["demands"], inp["congestion"], inp["cache_override"]),
+            "regional_latency": regional_latency(routing, inp["congestion"]),
+            "serverLoads": routing.get("serverLoads", {}),
+            "serverUtilPct": routing.get("serverUtilPct", {}),
+            "linkLoads": routing.get("linkLoads", {}),
+            "linkUtilPct": routing.get("linkUtilPct", {}),
+            "origin_spillover": routing.get("originTrafficRouted", 0.0),
+            "total_cost": routing.get("totalRoutingCost", 0.0),
+            "cost_delta": cost_delta,
+            "average_latency": routing.get("averageLatencyMs", 0.0),
+            "average_cost_per_req": routing.get("averageRoutingCostPerReq", 0.0),
+        }
+
+    def _tick_payload(self, s: Dict[str, Any]) -> Dict[str, Any]:
+        """What the live dashboard receives every tick (the snapshot minus the heavy candidate table)."""
+        routing = s["routing"]
+        data = {k: v for k, v in s.items() if k != "candidates_by_region"}
+        data.update({
+            "step": s["tick"],
+            "status": self.status,
+            "speed": self.speed,
+            "auto_pause": self.auto_pause,
+            "total_routed": routing.get("totalTrafficRouted", 0.0),
+            "unserved_demand": routing.get("unservedTraffic", 0.0),
+            "solve_time_us": routing.get("executionTimeMicroseconds", 0),
+        })
+        return data
+
+    async def step_forward(self) -> Dict[str, Any]:
+        """Advances the simulation by exactly one tick and leaves it paused."""
+        async with self._lock:
+            self.status = "paused"
+            if self._task and not self._task.done():
+                self._task.cancel()
+            self._task = None
+        await self._step()
+        await self._broadcast_status()
+        return self.get_status()
+
+    async def _simulation_loop(self):
+        while self.status == "running":
+            started = time.monotonic()
+            try:
+                await self._step()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"[Simulation Error] Step {self.step}: {e}")
+            await asyncio.sleep(max(0.01, (1.0 / self.speed) - (time.monotonic() - started)))
+
+    # ------------------------------------------------------------- inspector
+    def _find_snapshot(self, tick: Optional[int]) -> Optional[Dict[str, Any]]:
+        if tick is None:
+            return self.history[-1] if self.history else None
+        for s in self.history:
+            if s["tick"] == tick:
+                return s
+        return None
+
+    def get_history(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "tick": s["tick"],
+                "sim_time_sec": s["sim_time_sec"],
+                "strategy": s["strategy"],
+                "mode": s["mode"],
+                "scenario": s["scenario"]["title"],
+                "phase": s["scenario"]["phase"],
+                "total_demand": s["total_demand"],
+                "total_cost": s["total_cost"],
+                "average_latency": s["average_latency"],
+                "origin_spillover": s["origin_spillover"],
+                "decision_reason": s["decision_reason"],
+                "action": s["decision"]["action"],
+                "headline": s["explanation"]["headline"],
+                "failed_servers": s["failed_servers"],
+                "has_congestion": (s["congestion_spec"] != "none"),
+            }
+            for s in self.history
+        ]
+
+    async def get_execution_trace(self, tick: Optional[int] = None) -> Dict[str, Any]:
+        """
+        Re-runs the C++ engine on a frozen snapshot with tracing switched on.
+        The engine is deterministic, so the trace reproduces exactly the decision that was made
+        (including the route restriction if that tick kept its routes).
+        """
+        snapshot = self._find_snapshot(tick)
+        if snapshot is None:
+            await self._step()
+            snapshot = self.history[-1]
+
+        trace_result = await asyncio.to_thread(
+            cpp_engine.run_dynamic,
+            snapshot["strategy"],
+            snapshot["demands"],
+            snapshot["failed_servers"],
+            snapshot["congestion_spec"],
+            snapshot["cache_hit_ratio"],
+            True,
+            snapshot["decision"].get("allowed_routes"),
+        )
+        trace = trace_result.get("trace") or {
+            "strategy": snapshot["strategy"], "totalSteps": 0, "steps": [],
+            "finalExplanation": trace_result.get("explanation", ""),
+        }
+        # The snapshot already holds the engine output for this tick; the trace re-run must match it.
+        consistent = abs(trace_result.get("totalRoutingCost", 0.0) - snapshot["total_cost"]) < 0.01
+        snap_out = dict(snapshot)
+        snap_out["trace_consistent"] = consistent
+        return {"snapshot": snap_out, "trace": trace, "routing": trace_result}
+
+    async def replay_snapshot(self, strategy: str, tick: Optional[int] = None,
+                              custom_demands: Optional[Dict[str, float]] = None,
+                              custom_failed: Optional[List[str]] = None,
+                              custom_congestion: Optional[str] = None) -> Dict[str, Any]:
+        """Solves a frozen snapshot (optionally edited) with another algorithm, with full trace."""
+        snap = self._find_snapshot(tick)
+        demands = custom_demands or (snap["demands"] if snap else dict(self.current_demands))
+        failed = custom_failed if custom_failed is not None else (snap["failed_servers"] if snap else list(self.failed_servers))
+        congestion = custom_congestion if custom_congestion is not None else (snap["congestion_spec"] if snap else self.congestion_spec)
+        cache = snap["cache_hit_ratio"] if snap else self.cache_hit_ratio
+
+        trace_result = await asyncio.to_thread(
+            cpp_engine.run_dynamic, strategy, demands, failed, congestion, cache, True)
+        candidates = self.compute_candidates_matrix(demands, failed, congestion, trace_result, cache)
+        now = time.time()
+        replay_tick = snap["tick"] if snap else self.step
+        return {
+            "snapshot_id": f"snap_replay_t{replay_tick}_{int(now)}",
+            "tick": replay_tick,
+            "timestamp": now,
+            "strategy": strategy,
+            "demands": demands,
+            "total_demand": sum(demands.values()),
+            "failed_servers": failed,
+            "congestion": congestion,
+            "congestion_spec": congestion,
+            "cache_hit_ratio": cache,
+            "routing": trace_result,
+            "trace": trace_result.get("trace", {}),
+            "candidates_by_region": candidates,
+        }
+
+    async def benchmark_snapshot(self, tick: Optional[int] = None) -> Dict[str, Any]:
+        """Runs every routing strategy on exactly the same frozen snapshot and compares them."""
+        snap = self._find_snapshot(tick)
+        if snap is None:
+            await self._step()
+            snap = self.history[-1]
+
+        async def run(strategy):
+            return strategy, await asyncio.to_thread(
+                cpp_engine.run_dynamic, strategy, snap["demands"], snap["failed_servers"],
+                snap["congestion_spec"], snap["cache_hit_ratio"], False)
+
+        results = await asyncio.gather(*(run(s) for s in ALL_STRATEGIES))
+        active_cap = sum(SERVERS_SPEC[s]["capacity"] for s in EDGE_SERVERS if s not in snap["failed_servers"])
+        rows = []
+        for strategy, r in results:
+            rows.append(self._benchmark_row(strategy, r, active_cap))
+        live_row = None
+        if snap["decision"]["action"] == "HOLD":
+            live_row = self._benchmark_row("Live plan (MCMF + route stability)", snap["routing"], active_cap)
+        best = next(r["total_cost"] for r in rows if r["strategy"] == MCMF)
+        for r in rows + ([live_row] if live_row else []):
+            r["cost_vs_mcmf_pct"] = round((r["total_cost"] - best) / best * 100.0, 2) if best > 0 else 0.0
+        return {
+            "tick": snap["tick"],
+            "scenario": snap["scenario"],
+            "total_demand": snap["total_demand"],
+            "failed_servers": snap["failed_servers"],
+            "congested_links": snap["congested_links"],
+            "cache_hit_ratio": snap["cache_hit_ratio"],
+            "results": rows,
+            "live_plan": live_row,
+        }
+
+    @staticmethod
+    def _benchmark_row(strategy: str, r: Dict[str, Any], active_cap: float) -> Dict[str, Any]:
+        loads = r.get("serverLoads", {})
+        utils = [loads.get(s, 0.0) / SERVERS_SPEC[s]["capacity"] * 100.0 for s in EDGE_SERVERS]
+        return {
+            "strategy": strategy,
+            "total_cost": round(r.get("totalRoutingCost", 0.0), 2),
+            "cost_per_request": round(r.get("averageRoutingCostPerReq", 0.0), 3),
+            "delivered": round(r.get("totalTrafficRouted", 0.0), 1),
+            "edge_served": round(r.get("edgeTrafficRouted", 0.0), 1),
+            "origin_served": round(r.get("originTrafficRouted", 0.0), 1),
+            "unserved": round(r.get("unservedTraffic", 0.0), 1),
+            "avg_latency_ms": round(r.get("averageLatencyMs", 0.0), 2),
+            "max_server_util_pct": round(max(utils), 1) if utils else 0.0,
+            "edge_capacity_used_pct": round(r.get("edgeTrafficRouted", 0.0) / active_cap * 100.0, 1) if active_cap else 0.0,
+            "solve_time_us": r.get("executionTimeMicroseconds", 0),
+        }
+
+    # ---------------------------------------------------------------- status
+    def get_status(self) -> Dict[str, Any]:
+        scen = SCENARIOS[self.scenario_key]
+        return {
+            "status": self.status,
+            "mode": self.mode,
+            "speed": self.speed,
+            "strategy": self.strategy,
+            "seed": self.seed,
+            "step": self.step,
+            "sim_time_sec": self.sim_time_sec,
+            "auto_pause": self.auto_pause,
+            "scenario": {"key": scen.key, "title": scen.title, "tick": self.scenario_tick,
+                         "duration": scen.duration, "phase": self.scenario_phase},
+            "failed_servers": self.failed_servers,
+            "congestion": self.congestion_spec,
+            "connected_clients": len(self._active_connections),
+        }
+
+    def get_telemetry_snapshot(self) -> Dict[str, Any]:
+        return {
+            "status": self.get_status(),
+            "demands": self.current_demands,
+            "last_decision": self.last_decision_reason,
+            "last_routing": self.last_routing_result,
+            "latest": self._tick_payload(self.history[-1]) if self.history else None,
+        }
 
     def compute_candidates_matrix(
         self,
@@ -476,38 +675,13 @@ class ContinuousSimulationManager:
         server_loads = routing_result.get("serverLoads", {}) if routing_result else {}
         server_util_pct = routing_result.get("serverUtilPct", {}) if routing_result else {}
 
-        # Parse congestion spec if present (format: "region:server:delayMs", "Pune-Pune:35:1.5", or scenario name)
-        cong_map = {}
-        if congestion_spec and congestion_spec != "none":
-            if ":" in congestion_spec:
-                parts = congestion_spec.split(":")
-                if len(parts) >= 2:
-                    if "-" in parts[0]:
-                        reg, srv = parts[0].split("-")
-                        srv_full = srv if srv.endswith("Server") else f"{srv} Server"
-                        delay = float(parts[1])
-                        cong_map[(reg, srv_full)] = delay
-                    elif len(parts) >= 3:
-                        reg = parts[0]
-                        srv = parts[1]
-                        srv_full = srv if srv.endswith("Server") else f"{srv} Server"
-                        delay = float(parts[2])
-                        cong_map[(reg, srv_full)] = delay
-            elif "pune" in congestion_spec.lower():
-                cong_map[("Pune", "Pune Server")] = 35.0
-
-        # Also inspect C++ returned congested links
-        congested_links = routing_result.get("congestedLinks", []) if routing_result else []
-        for cl in congested_links:
-            if "->" in cl:
-                c_reg, c_srv = cl.split("->")
-                if (c_reg, c_srv) not in cong_map:
-                    cong_map[(c_reg, c_srv)] = 35.0
+        # Congested links for this snapshot: {(region, server): extra delay ms}
+        cong_map = parse_congestion_spec(congestion_spec)
 
         server_order = ["Pune Server", "Mumbai Server", "Delhi Server", "Bangalore Server", "Origin Server"]
 
         for region in ["Pune", "Mumbai", "Delhi", "Bangalore", "Hyderabad"]:
-            reg_demand = demands.get(region, self.base_demands.get(region, 0.0))
+            reg_demand = demands.get(region, BASE_DEMANDS.get(region, 0.0))
             candidate_list = []
 
             for server in server_order:
@@ -566,7 +740,8 @@ class ContinuousSimulationManager:
                 if not server_healthy:
                     server_remaining_cap = 0.0
                 elif is_origin:
-                    server_remaining_cap = 999999.0
+                    origin_used = routing_result.get("originTrafficRouted", 0.0) if routing_result else 0.0
+                    server_remaining_cap = max(0.0, server_total_cap - origin_used)
                 else:
                     server_remaining_cap = max(0.0, server_total_cap - server_projected_load)
 
@@ -599,8 +774,8 @@ class ContinuousSimulationManager:
 
                 # Feasible capacity headroom available to this region:
                 available_link_for_region = link_remaining_bw + link_new_allocated if not is_origin else 999999.0
-                available_server_for_region = server_remaining_cap + server_new_allocated if not is_origin else 999999.0
-                max_allocatable_traffic = min(available_link_for_region, available_server_for_region) if not is_origin else reg_demand
+                available_server_for_region = server_remaining_cap + server_new_allocated
+                max_allocatable_traffic = min(available_link_for_region, available_server_for_region) if not is_origin else min(reg_demand, available_server_for_region)
 
                 # Multi-factor cost formula: C = alpha * L + beta * B + (1 - H) * M (Task 7)
                 alpha = 1.0
@@ -613,9 +788,10 @@ class ContinuousSimulationManager:
                 cache_miss_term = round((1.0 - hit_ratio) * miss_penalty, 2)
 
                 if is_origin:
-                    unit_cost = 177.50
-                    scaled_cost = 17750
-                    formula_str = "C_origin = 1.0*(100.0 ms) + 1.5*(5.0 rate) + 20.0 [miss] + 50.0 [compute penalty] = 177.50 pts/req"
+                    unit_cost = origin_path_unit_cost(region)
+                    scaled_cost = int(round(unit_cost * 100))
+                    formula_str = (f"C_origin = {alpha}*({eff_latency:.1f} ms) + {beta}*({link_info['cost']:.1f}) "
+                                   f"+ (1-0.00)*{miss_penalty:.0f} [always a miss] + 50.0 [origin compute] = {unit_cost:.2f} pts/req")
                 else:
                     unit_cost = round(latency_term + bandwidth_term + cache_miss_term, 2)
                     scaled_cost = int(round(unit_cost * 100))
@@ -627,7 +803,7 @@ class ContinuousSimulationManager:
                     exclusion_reason = "Server offline due to hardware outage (Available capacity = 0 req/s)"
                 elif is_origin:
                     eligibility = "ORIGIN_FALLBACK"
-                    exclusion_reason = "Origin fallback tier (activated only when edge POP capacity is exhausted)"
+                    exclusion_reason = f"Origin fallback tier (used only when edge capacity is exhausted; capacity {server_total_cap:,.0f} req/s, {server_remaining_cap:,.0f} left)"
                 elif available_server_for_region <= 0.001:
                     eligibility = "EXCLUDED_CAPACITY"
                     exclusion_reason = "Server processing capacity completely saturated by competing ingress traffic"
@@ -752,440 +928,6 @@ class ContinuousSimulationManager:
 
         return result
 
-    def _generate_traffic(self):
-        """Generates realistic regional traffic with diurnal waves and mode-specific fluctuations."""
-        self.step += 1
-        self.sim_time_sec += 1
-
-        # Diurnal wave (smooth 120-second period)
-        wave = 0.12 * math.sin(self.sim_time_sec / 120.0 * 2.0 * math.pi)
-
-        if self.mode == "normal":
-            # Normal Mode: Small realistic variations (+/- 4% to 8%)
-            for reg, base in self.base_demands.items():
-                noise = self.rng.uniform(-0.06, 0.06)
-                trend = wave
-                new_demand = base * (1.0 + trend + noise)
-                # Occasional minor blip every ~30 steps
-                if self.step % 30 == 0 and reg == "Mumbai":
-                    new_demand *= 1.15
-                self.current_demands[reg] = round(max(500.0, new_demand))
-            
-            # Normal mode: Preserves any manually injected events (outages/congestion)
-            pass
-
-        else:
-            # Stress Mode: Active stress conditions, high volatility (+/- 15% to 30%), periodic outages and congestion
-            for reg, base in self.base_demands.items():
-                noise = self.rng.uniform(-0.15, 0.30)
-                new_demand = base * (1.0 + wave + noise)
-                self.current_demands[reg] = round(max(500.0, new_demand))
-
-            phase = self.step % 80
-
-            # Phase 1 (Step 0-19): Pune link transit congestion (+35 ms latency penalty)
-            # Pune effective latency jumps to 40.0ms ($44.50/req). Mumbai Server is 12.0ms ($17.80/req).
-            # Demonstrates dynamic cost rerouting from Pune Server to Mumbai Server!
-            if 0 <= phase < 20:
-                self.congestion_spec = "Pune:Pune Server:35.0"
-                self.current_demands["Pune"] = round(self.base_demands["Pune"] * 1.3)  # ~3,250 req/s
-                if "Delhi Server" in self.failed_servers:
-                    self.failed_servers.remove("Delhi Server")
-
-            # Phase 2 (Step 20-39): Massive Regional Demand Surge on Pune (5,500 req/s)
-            # Exceeds Pune link bandwidth (4,000 req/s). Demonstrates multi-POP split allocation (Pune + Mumbai)!
-            elif 20 <= phase < 40:
-                self.congestion_spec = "none"
-                self.current_demands["Pune"] = 5500.0
-                if "Delhi Server" in self.failed_servers:
-                    self.failed_servers.remove("Delhi Server")
-
-            # Phase 3 (Step 40-59): Delhi Server Hardware Outage
-            # Demonstrates automatic failover to neighboring POPs (Mumbai & Bangalore)!
-            elif 40 <= phase < 60:
-                self.congestion_spec = "none"
-                if "Delhi Server" not in self.failed_servers:
-                    self.failed_servers.append("Delhi Server")
-                self.current_demands["Delhi"] = round(self.base_demands["Delhi"] * 1.4)  # ~2,800 req/s
-
-            # Phase 4 (Step 60-79): Global Fleet Overcapacity & Origin DC Spillover
-            # Total demand exceeds total edge capacity (20,500 req/s). Demonstrates tier-2 fallback!
-            else:
-                self.congestion_spec = "none"
-                if "Delhi Server" in self.failed_servers:
-                    self.failed_servers.remove("Delhi Server")
-                for reg in self.current_demands:
-                    self.current_demands[reg] = round(self.base_demands[reg] * 1.9)  # ~22,800 req/s total
-
-    def _evaluate_replanning_policy(self) -> str:
-        """
-        Intelligent Replanning Decision Policy:
-        Avoids unnecessary route churning for minor fluctuations while reacting
-        instantly to hardware outages, link congestion, or demand surges.
-        """
-        # 1. Immediate trigger: Server failure transition
-        for s in self.failed_servers:
-            if s not in self.last_failed_servers:
-                return "TRIGGER_SERVER_FAILURE"
-
-        # 2. Immediate trigger: Server recovery transition
-        for s in self.last_failed_servers:
-            if s not in self.failed_servers:
-                return "TRIGGER_SERVER_RECOVERY"
-
-        # 3. Congestion change trigger
-        if self.congestion_spec != self.last_congestion:
-            return "TRIGGER_CONGESTION"
-
-        # 4. Regional demand threshold trigger (Delta >= 8% on any region)
-        for reg, dem in self.current_demands.items():
-            last_dem = self.last_demands.get(reg, dem)
-            if last_dem > 0:
-                delta_pct = abs(dem - last_dem) / last_dem
-                if delta_pct >= 0.08:
-                    return "TRIGGER_TRAFFIC_SPIKE"
-
-        # 5. Total demand threshold trigger (Delta >= 6%)
-        total_curr = sum(self.current_demands.values())
-        total_last = sum(self.last_demands.values())
-        if total_last > 0 and (abs(total_curr - total_last) / total_last) >= 0.06:
-            return "TRIGGER_TRAFFIC_SPIKE"
-
-        # 6. Check if previous allocation is missing
-        if self.last_routing_result is None:
-            return "INITIAL_PLAN"
-
-        # Fluctuations within tolerance -> keep routing stable
-        return "UNCHANGED"
-
-    async def _step(self):
-        """Executes one continuous simulation cycle and broadcasts to clients."""
-        # 1. Generate new incoming traffic
-        self._generate_traffic()
-
-        # 2. Check intelligent replanning policy
-        decision = self._evaluate_replanning_policy()
-        self.last_decision_reason = decision
-
-        # 3. Execute C++ routing engine if replan needed or periodically for exact metrics
-        # Always run C++ to ensure exact optimal allocation numbers and execution timing
-        routing_result = await asyncio.to_thread(
-            cpp_engine.run_dynamic,
-            self.strategy,
-            self.current_demands,
-            self.failed_servers,
-            self.congestion_spec,
-            self.cache_hit_ratio
-        )
-
-        current_cost = routing_result.get("totalRoutingCost", 0.0)
-        cost_delta = current_cost - self.previous_cost if self.previous_cost > 0 else 0.0
-        self.previous_cost = current_cost
-
-        # Update last known state if replanned
-        if decision != "UNCHANGED":
-            self.last_demands = dict(self.current_demands)
-            self.last_failed_servers = list(self.failed_servers)
-            self.last_congestion = self.congestion_spec
-
-        self.last_routing_result = routing_result
-
-        # 4. Compute comprehensive candidates matrix for all 5 regions
-        candidates = self.compute_candidates_matrix(
-            self.current_demands,
-            self.failed_servers,
-            self.congestion_spec,
-            routing_result,
-            self.cache_hit_ratio
-        )
-
-        # 5. Record snapshot into bounded history for Inspection and Replay
-        snapshot = {
-            "snapshot_id": f"snap_t{self.step}_{int(time.time())}",
-            "tick": self.step,
-            "sim_time_sec": self.sim_time_sec,
-            "timestamp": time.time(),
-            "strategy": self.strategy,
-            "mode": self.mode,
-            "demands": dict(self.current_demands),
-            "total_demand": sum(self.current_demands.values()),
-            "failed_servers": list(self.failed_servers),
-            "congestion_spec": self.congestion_spec,
-            "cache_hit_ratio": self.cache_hit_ratio,
-            "decision_reason": decision,
-            "previous_allocation": (self.last_demands if decision == "UNCHANGED" else []),
-            "new_allocation": routing_result.get("allocations", []),
-            "routing": routing_result,
-            "candidates_by_region": candidates,
-            "serverLoads": routing_result.get("serverLoads", {}),
-            "serverUtilPct": routing_result.get("serverUtilPct", {}),
-            "linkLoads": routing_result.get("linkLoads", {}),
-            "linkUtilPct": routing_result.get("linkUtilPct", {}),
-            "origin_spillover": routing_result.get("originTrafficRouted", 0.0),
-            "total_cost": routing_result.get("totalRoutingCost", 0.0),
-            "average_latency": routing_result.get("averageLatencyMs", 0.0),
-            "average_cost_per_req": routing_result.get("averageRoutingCostPerReq", 0.0),
-        }
-        self.history.append(snapshot)
-
-        # 6. Construct live telemetry tick payload
-        tick_payload = {
-            "type": "LIVE_TICK",
-            "data": {
-                "step": self.step,
-                "tick": self.step,
-                "snapshot_id": snapshot["snapshot_id"],
-                "sim_time_sec": self.sim_time_sec,
-                "timestamp": snapshot["timestamp"],
-                "status": self.status,
-                "mode": self.mode,
-                "speed": self.speed,
-                "strategy": self.strategy,
-                "decision_reason": decision,
-                "demands": self.current_demands,
-                "total_demand": sum(self.current_demands.values()),
-                "failed_servers": list(self.failed_servers),
-                "congestion_spec": self.congestion_spec,
-                "previous_cost": self.previous_cost,
-                "cost_delta": cost_delta,
-                "candidates_by_region": candidates,
-                "new_allocation": routing_result.get("allocations", []),
-                "serverLoads": routing_result.get("serverLoads", {}),
-                "serverUtilPct": routing_result.get("serverUtilPct", {}),
-                "linkLoads": routing_result.get("linkLoads", {}),
-                "linkUtilPct": routing_result.get("linkUtilPct", {}),
-                "routing": routing_result,
-            }
-        }
-
-        # 6. Broadcast to all active WebSocket connections
-        await self.broadcast(tick_payload)
-
-    async def step_forward(self) -> Dict[str, Any]:
-        """
-        Advances the simulation by exactly one tick and pauses.
-        Allows fine-grained step-by-step examination of live dynamic CDN behaviors.
-        """
-        async with self._lock:
-            # If running, pause background loop
-            if self.status == "running":
-                self.status = "paused"
-                if self._task and not self._task.done():
-                    self._task.cancel()
-                    self._task = None
-            else:
-                self.status = "paused"
-
-            await self._step()
-
-        await self.broadcast({"type": "STATUS_CHANGE", "status": self.status})
-        return self.get_status()
-
-    def get_history(self) -> List[Dict[str, Any]]:
-        """Returns summarized recent decision history."""
-        return [
-            {
-                "tick": s["tick"],
-                "sim_time_sec": s["sim_time_sec"],
-                "strategy": s["strategy"],
-                "mode": s["mode"],
-                "total_demand": s["total_demand"],
-                "total_cost": s["total_cost"],
-                "average_latency": s["average_latency"],
-                "origin_spillover": s["origin_spillover"],
-                "decision_reason": s["decision_reason"],
-                "failed_servers": s["failed_servers"],
-                "has_congestion": (s["congestion_spec"] != "none"),
-            }
-            for s in self.history
-        ]
-
-    async def get_execution_trace(self, tick: Optional[int] = None) -> Dict[str, Any]:
-        """
-        Retrieves full network snapshot and authentic C++ execution trace.
-        Guarantees bit-for-bit deterministic replay from frozen snapshot.
-        """
-        snapshot = None
-        if tick is not None:
-            for s in self.history:
-                if s["tick"] == tick:
-                    snapshot = s
-                    break
-        elif self.history:
-            snapshot = self.history[-1]
-
-        if snapshot is None:
-            # Construct snapshot from current state
-            snapshot = {
-                "tick": self.step,
-                "sim_time_sec": self.sim_time_sec,
-                "timestamp": time.time(),
-                "strategy": self.strategy,
-                "mode": self.mode,
-                "demands": dict(self.current_demands),
-                "total_demand": sum(self.current_demands.values()),
-                "failed_servers": list(self.failed_servers),
-                "congestion_spec": self.congestion_spec,
-                "cache_hit_ratio": self.cache_hit_ratio,
-                "decision_reason": self.last_decision_reason,
-                "previous_allocation": [],
-                "new_allocation": (self.last_routing_result.get("allocations", []) if self.last_routing_result else []),
-                "routing": self.last_routing_result or {},
-                "serverLoads": (self.last_routing_result.get("serverLoads", {}) if self.last_routing_result else {}),
-                "serverUtilPct": (self.last_routing_result.get("serverUtilPct", {}) if self.last_routing_result else {}),
-                "linkLoads": (self.last_routing_result.get("linkLoads", {}) if self.last_routing_result else {}),
-                "linkUtilPct": (self.last_routing_result.get("linkUtilPct", {}) if self.last_routing_result else {}),
-                "origin_spillover": (self.last_routing_result.get("originTrafficRouted", 0.0) if self.last_routing_result else 0.0),
-                "total_cost": (self.last_routing_result.get("totalRoutingCost", 0.0) if self.last_routing_result else 0.0),
-                "average_latency": (self.last_routing_result.get("averageLatencyMs", 0.0) if self.last_routing_result else 0.0),
-                "average_cost_per_req": (self.last_routing_result.get("averageRoutingCostPerReq", 0.0) if self.last_routing_result else 0.0),
-            }
-
-        # Invoke C++ engine with record_trace=True to extract full genuine calculation trace
-        trace_result = await asyncio.to_thread(
-            cpp_engine.run_dynamic,
-            snapshot["strategy"],
-            snapshot["demands"],
-            snapshot["failed_servers"],
-            snapshot["congestion_spec"],
-            snapshot["cache_hit_ratio"],
-            record_trace=True,
-        )
-
-        # Ensure snapshot has an immutable ID and matches trace_result exactly
-        if "snapshot_id" not in snapshot:
-            snapshot["snapshot_id"] = f"snap_t{snapshot['tick']}_{int(snapshot.get('timestamp', time.time()))}"
-
-        snapshot["routing"] = trace_result
-        snapshot["new_allocation"] = trace_result.get("allocations", [])
-        snapshot["serverLoads"] = trace_result.get("serverLoads", {})
-        snapshot["serverUtilPct"] = trace_result.get("serverUtilPct", {})
-        snapshot["linkLoads"] = trace_result.get("linkLoads", {})
-        snapshot["linkUtilPct"] = trace_result.get("linkUtilPct", {})
-        snapshot["origin_spillover"] = trace_result.get("originTrafficRouted", 0.0)
-        snapshot["total_cost"] = trace_result.get("totalRoutingCost", 0.0)
-        snapshot["average_latency"] = trace_result.get("averageLatencyMs", 0.0)
-        snapshot["average_cost_per_req"] = trace_result.get("averageRoutingCostPerReq", 0.0)
-
-        # Ensure snapshot contains full candidates matrix for this trace
-        snapshot["candidates_by_region"] = self.compute_candidates_matrix(
-            snapshot["demands"],
-            snapshot["failed_servers"],
-            snapshot["congestion_spec"],
-            trace_result,
-            snapshot.get("cache_hit_ratio")
-        )
-
-        trace_data = trace_result.get("trace", {
-            "strategy": snapshot["strategy"],
-            "totalSteps": 0,
-            "steps": [],
-            "finalExplanation": trace_result.get("explanation", ""),
-        })
-
-        return {
-            "snapshot": snapshot,
-            "trace": trace_data,
-            "routing": trace_result,
-        }
-
-    async def replay_snapshot(
-        self,
-        strategy: str,
-        tick: Optional[int] = None,
-        custom_demands: Optional[Dict[str, float]] = None,
-        custom_failed: Optional[List[str]] = None,
-        custom_congestion: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Replays a snapshot or custom state with an alternate routing strategy,
-        generating full comparative execution trace.
-        """
-        demands = custom_demands or self.current_demands
-        failed = custom_failed if custom_failed is not None else self.failed_servers
-        congestion = custom_congestion if custom_congestion is not None else self.congestion_spec
-
-        if tick is not None:
-            for s in self.history:
-                if s["tick"] == tick:
-                    demands = custom_demands or s["demands"]
-                    failed = custom_failed if custom_failed is not None else s["failed_servers"]
-                    congestion = custom_congestion if custom_congestion is not None else s["congestion_spec"]
-                    break
-
-        trace_result = await asyncio.to_thread(
-            cpp_engine.run_dynamic,
-            strategy,
-            demands,
-            failed,
-            congestion,
-            self.cache_hit_ratio,
-            record_trace=True,
-        )
-
-        candidates = self.compute_candidates_matrix(
-            demands,
-            failed,
-            congestion,
-            trace_result,
-            self.cache_hit_ratio
-        )
-
-        now_ts = time.time()
-        replay_tick = tick if tick is not None else self.step
-        return {
-            "snapshot_id": f"snap_replay_t{replay_tick}_{int(now_ts)}",
-            "tick": replay_tick,
-            "timestamp": now_ts,
-            "strategy": strategy,
-            "demands": demands,
-            "total_demand": sum(demands.values()),
-            "failed_servers": failed,
-            "congestion": congestion,
-            "congestion_spec": congestion,
-            "cache_hit_ratio": self.cache_hit_ratio,
-            "routing": trace_result,
-            "trace": trace_result.get("trace", {}),
-            "candidates_by_region": candidates,
-        }
-
-    async def _simulation_loop(self):
-        """Asynchronous continuous background loop."""
-        while self.status == "running":
-            cycle_start = time.monotonic()
-            try:
-                await self._step()
-            except Exception as e:
-                print(f"[Simulation Error] Step {self.step}: {e}")
-
-            # Sleep calculated dynamically based on speed multiplier
-            cycle_duration = time.monotonic() - cycle_start
-            sleep_time = max(0.01, (1.0 / self.speed) - cycle_duration)
-            await asyncio.sleep(sleep_time)
-
-    def get_status(self) -> Dict[str, Any]:
-        return {
-            "status": self.status,
-            "mode": self.mode,
-            "speed": self.speed,
-            "strategy": self.strategy,
-            "seed": self.seed,
-            "step": self.step,
-            "sim_time_sec": self.sim_time_sec,
-            "failed_servers": self.failed_servers,
-            "congestion": self.congestion_spec,
-            "connected_clients": len(self._active_connections),
-        }
-
-    def get_telemetry_snapshot(self) -> Dict[str, Any]:
-        return {
-            "status": self.get_status(),
-            "demands": self.current_demands,
-            "last_decision": self.last_decision_reason,
-            "last_routing": self.last_routing_result,
-        }
-
 
 # Global singleton instance
 simulation_manager = ContinuousSimulationManager()
-
