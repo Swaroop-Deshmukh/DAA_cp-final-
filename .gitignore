@@ -1,8 +1,16 @@
-# Agent & Hallmark internal metadata
-.agents/
-.hallmark/
-skills-lock.json
-scratch/
+# Local tool output
 .system_generated/
+.pytest_cache/
+
+# Python
 __pycache__/
 *.pyc
+
+# C++ build output (keep only the compiled engine so the app runs without a compiler)
+cpp-engine/build/*
+!cpp-engine/build/Release/
+cpp-engine/build/Release/*
+!cpp-engine/build/Release/cdn_router.exe
+
+# Editor settings (machine-specific)
+.vscode/

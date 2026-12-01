@@ -140,54 +140,53 @@ MCMF overcomes this through **residual reverse edges**: if a later region's flow
 
 ---
 
-### Q16: In Scenario 5 (Pune transit link congestion), why did Nearest Server and Greedy Cost abandon Pune Server while MCMF continued to use it?
+### Q16: In the Pune congestion scenario, what do Greedy Cost and MCMF do differently?
 **Answer:**  
-When the Pune $\to$ Pune Server link was delayed by $+35\text{ ms}$, both Nearest Server and Greedy Cost observed that Pune $\to$ Mumbai Server was now cheaper for Pune users, routing all Pune traffic to Mumbai Server. This left Pune Server with $0\%$ utilization and pushed Mumbai Server to $100\%$ capacity.  
-MCMF rerouted Pune users to Mumbai Server, but simultaneously backfilled Pune Server with overflow from Mumbai and Hyderabad users whose links to Pune Server were uncongested. MCMF kept both servers balanced at $50\%$ and $75\%$ load, saving $29.3\%$ in routing costs.
+The Pune $	o$ Pune Server link gets $+35	ext{ ms}$, so its cost rises from 9.50 to 44.50 per request, and
+Pune $	o$ Mumbai Server (17.80) becomes the cheapest option for Pune users. Both algorithms move Pune users to Mumbai Server.  
+Greedy Cost then gives Mumbai users their own cheapest link, Mumbai $	o$ Mumbai Server, which fills Mumbai Server to about
+100 % (deep in the expensive 75-100 % load band) while Pune Server sits mostly idle.  
+MCMF optimises all regions together and **swaps**: it sends about 1,500 req/s of Mumbai users to Pune Server.
+Pune $	o$ Mumbai Server + Mumbai $	o$ Pune Server costs 35.60 per pair of requests, compared with 52.00 for
+Pune $	o$ Pune Server + Mumbai $	o$ Mumbai Server, and both servers stay out of the expensive band.
+On the live snapshot this makes Greedy about 40 % more expensive than MCMF (shown on the Compare algorithms page).
+
+---
+
+### Q16b: Where does the "maximum flow" part of MCMF show up in this project?
+**Answer:**  
+The Origin Server has a finite capacity (6,000 req/s). In the *Demand beyond total capacity* scenario Pune and
+Mumbai servers fail and demand rises to ~17,400 req/s, while the network can carry only
+4,500 (Delhi) + 5,000 (Bangalore) + 6,000 (Origin) = 15,500 req/s - the capacity of the minimum cut.
+SSP keeps augmenting until **no S → T path with residual capacity is left**; at that point the flow is maximum
+(max-flow = min-cut). MCMF delivers exactly 15,500 req/s - the same value Edmonds-Karp finds - but chooses the
+cheapest of all maximum flows. The remaining demand is reported as unserved. The engine self-test checks this case
+(15,500 delivered, 1,900 unserved, MCMF flow = Edmonds-Karp flow, MCMF cost ≤ Edmonds-Karp cost).
 
 ---
 
 ## Category E: Dynamic Adaptation & Failure Handling
 
-### Q17: What triggers replanning in the Router coordinator, and why do we use thresholds?
+### Q17: When does the router change routes, and how does it avoid flapping?
 **Answer:**  
-The replanning policy (`ReplanningPolicy`) monitors network state changes and triggers MCMF re-computation when:
-1. Any server changes health state (Online $\to$ Offline or Offline $\to$ Online).
-2. Regional demand shifts by more than $\Delta D \ge 10\%$.
-3. Link latency shifts by more than $\Delta L \ge 5.0\text{ ms}$.  
-Thresholds prevent **route flapping** (oscillation), where micro-variations in traffic or noise cause continuous expensive graph re-computations and unstable routing assignments.
+Every tick the backend asks the C++ engine for two plans on the same inputs:
+1. **optimal** - MCMF on the full network;
+2. **held** - MCMF restricted to the routes already in use (Origin always allowed).
+
+If held cost $\le$ optimal cost $\times 1.03$, the current routes are kept and only volumes change ("Routes kept").
+A server failure or recovery, a congestion change or an algorithm change always forces a full re-optimisation.
+The 3 % threshold prevents **route flapping**: small traffic noise would otherwise keep switching routes, which in a
+real CDN means new connections and cold caches.
 
 ---
 
 ### Q18: What happens when an edge server fails during active routing?
 **Answer:**  
-1. The server's `isActive` flag is set to `false`, and its `availableCapacity` is set to `0` for routing.
-2. The `FailureHandler` notifies the `Router`.
-3. The flow graph sets the capacity of all edges leading from the failed server to the Sink to `0`.
-4. MCMF replans traffic, instantly redistributing the failed node's traffic across surviving edge servers and Origin fallback with $0\text{ req/s}$ assigned to the failed server.
-
----
-
-## Category F: Supporting DAA Algorithms
-
-### Q19: Explain the Dynamic Programming formulation for 0/1 Knapsack Cache Optimization.
-**Answer:**  
-Given $N$ content assets with size $s_i$ and popularity value $v_i$, and edge cache budget $W$:
-$$dp[i][w] = \begin{cases} dp[i-1][w] & \text{if } s_i > w \\ \max(dp[i-1][w], dp[i-1][w - s_i] + v_i) & \text{if } s_i \le w \end{cases}$$
-The table is populated in row-major order in $O(N \cdot W)$ time. The optimal asset set is reconstructed in $O(N)$ by checking whether $dp[i][w] \neq dp[i-1][w]$. In Phase 7 test 7.7, the DP solution matched brute-force search bit-for-bit.
-
----
-
-### Q20: How does Holt Linear Exponential Smoothing predict future CDN traffic demand?
-**Answer:**  
-Holt's two-parameter linear exponential smoothing decomposes non-stationary demand into base level $L_t$ and trend slope $T_t$:
-$$\begin{aligned}
-L_t &= \alpha y_t + (1 - \alpha)(L_{t-1} + T_{t-1}) \\
-T_t &= \beta (L_t - L_{t-1}) + (1 - \beta) T_{t-1}
-\end{aligned}$$
-Future demand $m$ steps ahead is forecasted as:
-$$\hat{y}_{t+m} = L_t + m \cdot T_t$$
-Where $\alpha \in [0, 1]$ controls level adaptability and $\beta \in [0, 1]$ controls trend responsiveness.
+1. The failed server is passed to the engine; its `isActive` flag becomes `false` and its available capacity `0`.
+2. When the flow graph is built, every Region $	o$ Server edge to it and its load-band edges to the Sink get capacity 0.
+3. Because a server failure is a hard change, MCMF re-optimises from scratch: Dijkstra simply cannot find paths through
+   the failed server, so its traffic goes to the next cheapest servers (and to Origin only if edge capacity runs out).
+4. The dashboard shows "Rerouted: Delhi Server failed ..." with the moved volumes, and nothing is dropped.
 
 ---
 

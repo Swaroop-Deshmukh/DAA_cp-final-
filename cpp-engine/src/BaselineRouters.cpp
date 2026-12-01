@@ -99,6 +99,7 @@ StrategyResult BaselineRouters::runRoundRobin(const Network& network, const Cost
     res.totalRoutingCost = 0.0;
     double weightedLatency = 0.0;
     double originUnitCost = getOriginFallbackUnitCost(calculator);
+    double originRoom = network.getOriginCapacity();   // Origin capacity left for fallback traffic
 
     int stepCount = 1;
     if (recordTrace) {
@@ -280,7 +281,10 @@ StrategyResult BaselineRouters::runRoundRobin(const Network& network, const Cost
             }
         }
 
-        // Spillover to Origin Fallback
+        // Spillover to Origin Fallback (only what still fits on the Origin; the rest stays unserved)
+        double spill = std::min(demandToRoute, originRoom);
+        originRoom -= spill;
+        demandToRoute = spill;
         if (demandToRoute > EPSILON) {
             double originCost = demandToRoute * originUnitCost;
             res.totalRoutingCost += originCost;
@@ -353,6 +357,7 @@ StrategyResult BaselineRouters::runNearestServer(const Network& network, const C
     res.totalRoutingCost = 0.0;
     double weightedLatency = 0.0;
     double originUnitCost = getOriginFallbackUnitCost(calculator);
+    double originRoom = network.getOriginCapacity();   // Origin capacity left for fallback traffic
 
     int stepCount = 1;
     if (recordTrace) {
@@ -475,7 +480,10 @@ StrategyResult BaselineRouters::runNearestServer(const Network& network, const C
             }
         }
 
-        // Spillover to Origin Fallback
+        // Spillover to Origin Fallback (only what still fits on the Origin; the rest stays unserved)
+        double spill = std::min(demandToRoute, originRoom);
+        originRoom -= spill;
+        demandToRoute = spill;
         if (demandToRoute > EPSILON) {
             double originCost = demandToRoute * originUnitCost;
             res.totalRoutingCost += originCost;
@@ -548,6 +556,7 @@ StrategyResult BaselineRouters::runGreedyCost(const Network& network, const Cost
     res.totalRoutingCost = 0.0;
     double weightedLatency = 0.0;
     double originUnitCost = getOriginFallbackUnitCost(calculator);
+    double originRoom = network.getOriginCapacity();   // Origin capacity left for fallback traffic
 
     int stepCount = 1;
     if (recordTrace) {
@@ -680,7 +689,10 @@ StrategyResult BaselineRouters::runGreedyCost(const Network& network, const Cost
             }
         }
 
-        // Spillover to Origin Fallback
+        // Spillover to Origin Fallback (only what still fits on the Origin; the rest stays unserved)
+        double spill = std::min(demandToRoute, originRoom);
+        originRoom -= spill;
+        demandToRoute = spill;
         if (demandToRoute > EPSILON) {
             double originCost = demandToRoute * originUnitCost;
             res.totalRoutingCost += originCost;
@@ -855,17 +867,20 @@ StrategyResult BaselineRouters::runEdmondsKarp(const Network& network, const Cos
     }
 
     for (const auto& a : res.allocations) {
+        // Same objective as MCMF: every edge's flow x unit cost, including the server
+        // load-band edges (Server -> Sink) and the origin compute edge (Origin -> Sink).
+        totalCost += a.totalCostContinuous;
         if (a.fromNode == "Source (S)") continue;
         if (a.toNode == "Sink (T)") continue;
 
-        if (a.toNode.find("Server") != std::string::npos) {
+        // Edge servers are the network's servers; "Origin Server" is not one of them (it is the fallback)
+        if (network.getServer(a.toNode) != nullptr) {
             res.edgeTrafficRouted += a.flow;
             res.serverLoads[a.toNode] += a.flow;
 
             std::string linkKey = a.fromNode + "->" + a.toNode;
             res.linkLoads[linkKey] += a.flow;
 
-            totalCost += a.totalCostContinuous;
 
             const NetworkLink* link = network.getLink(a.fromNode, a.toNode);
             if (link) {
@@ -874,7 +889,6 @@ StrategyResult BaselineRouters::runEdmondsKarp(const Network& network, const Cos
         } else if (a.toNode == "Origin" || a.toNode == "Origin Server") {
             res.originTrafficRouted += a.flow;
             weightedLatency += a.flow * 100.0; // Origin latency: 100 ms
-            totalCost += a.totalCostContinuous;
         }
     }
 
@@ -1130,6 +1144,7 @@ std::string BaselineRouters::exportNetworkJson(const Network& network) {
     ss << "{\n";
     ss << "  \"totalDemand\": " << network.getTotalTrafficDemand() << ",\n";
     ss << "  \"totalActiveCapacity\": " << network.getTotalActiveServerCapacity() << ",\n";
+    ss << "  \"originCapacity\": " << network.getOriginCapacity() << ",\n";
 
     // Regions
     ss << "  \"regions\": [\n";

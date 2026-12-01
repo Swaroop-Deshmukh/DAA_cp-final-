@@ -89,8 +89,9 @@ void Graph::buildFromNetwork(const Network& network, const CostCalculator& calcu
         int v = getNodeId(link.serverName);
         const Server* server = network.getServer(link.serverName);
 
-        // If server is active, available link capacity is used; if server failed, available capacity is 0
-        double cap = (server && server->isActive) ? link.bandwidthCapacity : 0.0;
+        // If server is active, available link capacity is used; if server failed (or the route is
+        // excluded for a route-stability check), available capacity is 0
+        double cap = (server && server->isActive && link.enabled) ? link.bandwidthCapacity : 0.0;
 
         RouteConnectionProfile profile(link.regionName, link.serverName, 
                                        link.getEffectiveLatency(), link.bandwidthCost, 
@@ -138,10 +139,10 @@ void Graph::buildFromNetwork(const Network& network, const CostCalculator& calcu
     }
 
     // 7. Edges: Layer 5 -> Origin to Sink
-    // Origin has sufficient capacity to absorb all fallback traffic with a baseline origin processing cost
-    double totalDemand = network.getTotalTrafficDemand();
+    // The Origin has a finite capacity. If demand exceeds edge capacity + origin capacity, the
+    // maximum flow is smaller than the demand and the rest is reported as unserved.
     long long originCost = 50 * scale; // High origin compute/egress cost (50 units)
-    addEdge(originId, sinkId, totalDemand, originCost, "Origin -> Sink");
+    addEdge(originId, sinkId, network.getOriginCapacity(), originCost, "Origin -> Sink");
 }
 
 int Graph::getSourceId() const { return sourceId; }

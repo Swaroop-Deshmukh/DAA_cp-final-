@@ -8,8 +8,10 @@ from backend.models.requests import (
     LiveStartRequest,
     LiveConfigRequest,
     LiveInjectRequest,
+    LiveScenarioRequest,
     InspectorReplayRequest,
 )
+from fastapi import HTTPException
 from backend.services.simulation_manager import simulation_manager
 from backend.services.validation import validate_and_normalize_strategy
 
@@ -54,7 +56,23 @@ async def update_live_config(request: LiveConfigRequest):
         mode=request.mode,
         speed=request.speed,
         strategy=strat,
+        auto_pause=request.auto_pause,
     )
+
+
+@router.get("/api/live/scenarios")
+def list_live_scenarios():
+    """Lists the scripted demo scenarios (surge, outage, congestion, capacity exhaustion, ...)."""
+    return simulation_manager.list_scenarios()
+
+
+@router.post("/api/live/scenario")
+async def start_live_scenario(request: LiveScenarioRequest):
+    """Starts a scripted scenario from its first tick."""
+    try:
+        return await simulation_manager.set_scenario(request.scenario)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @router.post("/api/live/inject")
@@ -89,6 +107,12 @@ async def get_inspector_snapshot(tick: int):
 async def get_inspector_latest():
     """Retrieves full snapshot and C++ decision trace for the latest available simulation tick."""
     return await simulation_manager.get_execution_trace(None)
+
+
+@router.get("/api/inspector/benchmark")
+async def benchmark_inspector_snapshot(tick: int | None = None):
+    """Runs all routing strategies on the same frozen snapshot (latest if no tick) and compares them."""
+    return await simulation_manager.benchmark_snapshot(tick)
 
 
 @router.post("/api/inspector/replay")
@@ -142,6 +166,15 @@ async def live_websocket_endpoint(websocket: WebSocket):
                 await simulation_manager.update_config(strategy=strat)
             elif cmd == "set_mode":
                 await simulation_manager.update_config(mode=data.get("mode", "normal"))
+            elif cmd == "set_auto_pause":
+                await simulation_manager.update_config(auto_pause=bool(data.get("enabled", False)))
+            elif cmd == "set_scenario":
+                try:
+                    await simulation_manager.set_scenario(data.get("scenario", "normal"))
+                except ValueError:
+                    pass
+            elif cmd == "step":
+                await simulation_manager.step_forward()
     except WebSocketDisconnect:
         simulation_manager.disconnect_client(websocket)
     except Exception:

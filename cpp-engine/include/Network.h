@@ -56,6 +56,7 @@ struct NetworkLink {
     double bandwidthCost;           // Cost per unit of bandwidth (e.g., $/Gbps)
     double bandwidthCapacity;       // Maximum bandwidth throughput limit on this link (req/s)
     double cacheHitRatio;          // Effective cache hit ratio on this connection [0.0, 1.0]
+    bool enabled;                   // false = route excluded from this solve (used by route-stability check)
 
     NetworkLink(const std::string& reg, const std::string& srv, double baseLatency, 
                 double cost = 1.0, double bwCapacity = 4000.0, double hitRatio = 0.80);
@@ -75,6 +76,7 @@ private:
     std::vector<Region> regions;        // List of all registered user regions
     std::vector<Server> servers;        // List of all registered CDN edge servers
     std::vector<NetworkLink> links;     // Interconnecting links between regions and servers
+    double originCapacity = 6000.0;     // Central Origin Server capacity (req/s): finite, so demand can exceed the network
 
 public:
     Network() = default;
@@ -141,6 +143,10 @@ public:
     double getTotalTrafficDemand() const;
     double getTotalActiveServerCapacity() const;
     double getTotalConfiguredServerCapacity() const;
+
+    // Origin Server capacity (req/s)
+    double getOriginCapacity() const { return originCapacity; }
+    void setOriginCapacity(double cap) { originCapacity = (cap > 0.0) ? cap : 0.0; }
 };
 
 #endif // NETWORK_H

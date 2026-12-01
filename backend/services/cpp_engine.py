@@ -119,50 +119,6 @@ class CppEngineService:
     def get_network(self) -> Dict[str, Any]:
         return self.execute_api_command("get-network")
 
-    def get_metrics(self) -> Dict[str, Any]:
-        return self.execute_api_command("get-metrics")
-
-    def run_routing(
-        self, strategy: str = "Min-Cost Max-Flow", scenario: str = "normal"
-    ) -> Dict[str, Any]:
-        return self.execute_api_command("run-routing", strategy, scenario)
-
-    def run_scenario(
-        self, scenario: str, strategy: str = "Min-Cost Max-Flow"
-    ) -> Dict[str, Any]:
-        return self.execute_api_command("run-scenario", scenario, strategy)
-
-    def run_simulation(
-        self,
-        event_type: str,
-        target: str,
-        value: float,
-        strategy: str = "Min-Cost Max-Flow",
-        secondary_target: str = "Pune Server",
-    ) -> Dict[str, Any]:
-        args = [
-            "run-simulation",
-            event_type,
-            target,
-            str(value),
-            strategy,
-            secondary_target,
-        ]
-        return self.execute_api_command(*args)
-
-    def get_benchmarks(
-        self, scenario_id: Optional[str] = None
-    ) -> Any:
-        if scenario_id:
-            return self.execute_api_command("get-benchmarks", scenario_id)
-        return self.execute_api_command("get-benchmarks")
-
-    def get_cache(self, budget_mb: int = 350) -> Dict[str, Any]:
-        return self.execute_api_command("get-cache", str(budget_mb))
-
-    def get_forecast(self, region: str = "Pune") -> Dict[str, Any]:
-        return self.execute_api_command("get-forecast", region)
-
     def run_dynamic(
         self,
         strategy: str,
@@ -171,7 +127,13 @@ class CppEngineService:
         congestion: Optional[str] = None,
         cache_hit_ratio: Optional[float] = None,
         record_trace: bool = False,
+        allowed_routes: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """
+        Runs one routing solve on the given network state.
+        congestion: "Region:Server:ms" entries separated by ';' (or None).
+        allowed_routes: "Region>Server|..." to restrict usable edge routes (Origin stays usable).
+        """
         d_pune = str(demands.get("Pune", 2500.0))
         d_mumbai = str(demands.get("Mumbai", 3500.0))
         d_delhi = str(demands.get("Delhi", 2000.0))
@@ -195,6 +157,7 @@ class CppEngineService:
             cong_str,
             cache_str,
             trace_str,
+            allowed_routes or "all",
         )
 
 

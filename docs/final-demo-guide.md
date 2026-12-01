@@ -1,234 +1,167 @@
-# ADAPTIVE CDN TRAFFIC ROUTER — FINAL DEMO GUIDE
-## Comprehensive Demonstration Walkthrough for Evaluators & Defense
+# Adaptive CDN Router - Demo Guide
 
-This guide provides a structured, step-by-step procedure to demonstrate the full capabilities of the **Adaptive CDN Traffic Router** during project evaluations, lab vivas, and technical defense presentations.
-
----
-
-## 1. Quick Launch Checklist
-
-### Option A: One-Click Launch (Recommended)
-Simply double-click `start.bat` in the project root directory, or run in terminal:
-
-```cmd
-.\start.bat
-```
-*(Automatically verifies Python & C++, starts FastAPI, and launches `http://127.0.0.1:8000/` in your browser).*
+A 10-15 minute script for presenting the project. Each step says what to click, what will happen,
+and what to say.
 
 ---
 
-### Option B: Step-by-Step Manual Launch
+## 0. Launch
+
+Before starting, check the status pills in the top bar: **Stream** (live data), **C++ engine** (routing binary found)
+and the freshness indicator should all be green; the **Correctness checks** panel on the Live page should show ✓
+for every check.
+
 
 ```powershell
-# 1. Verify C++ Engine build
-.\cpp-engine\build\Release\cdn_router.exe
-
-# 2. Run backend test suite (optional quick proof)
-python -m pytest backend/tests/ -v
-
-# 3. Start the unified stack
-python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload
+.\start.bat
+# or
+python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-Open your browser to:
-- **Operations Dashboard:** [`http://127.0.0.1:8000/`](http://127.0.0.1:8000/)
-- **Swagger REST API:** [`http://127.0.0.1:8000/docs`](http://127.0.0.1:8000/docs)
+Open `http://127.0.0.1:8000/`. The simulation starts by itself in **Normal day**.
+
+Optional proof that the engine is correct: `.\cpp-engine\build\Release\cdn_router.exe` runs 64 self-checks of the algorithms
+(all should pass), and `python -m pytest backend/tests -q` runs the backend tests.
 
 ---
 
-## 2. Seven-Stage Live Demonstration Flow
+## 1. The problem (~1 min)
 
-```mermaid
-flowchart LR
-    A["1. Overview NOC"] --> B["2. Network Topology"]
-    B --> C["3. Routing Studio"]
-    C --> D["4. Benchmark Matrix"]
-    D --> E["5. Simulation Lab"]
-    E --> F["6. Forecast & Cache"]
-    F --> G["7. Audit Event Logs"]
-```
+**Show:** the network canvas. Source S on the left (all users), 5 regions, 4 edge servers with load rings,
+the Origin Server below them, Sink T on the right. Line width = traffic on that route.
 
----
+**Say:** "Users in 5 cities send requests every second. Each server has limited capacity, each link has limited
+bandwidth and a latency. We must decide how many requests from each city go to each server so that everything is
+served at the lowest total cost. Drawn like this - S to regions to servers to T - it is exactly a
+**Min-Cost Max-Flow** problem."
 
-### STAGE 1: The Operations Overview (NOC Console)
-- **What to show:**
-  - The top navigation bar showing **Simulation NOC** environment tag and the green **Backend Connected** heartbeat indicator.
-  - The 4 fleet-wide KPI cards:
-    - Ingress Demand: `12,000 req/s` across 5 regions (Pune, Mumbai, Delhi, Bangalore, Hyderabad).
-    - Global Avg Latency: `~14–17 ms` (sub-20ms SLA achieved).
-    - Fleet Load Utilization: `~58%` of total available edge capacity (`20,500 req/s`).
-    - Healthy Edge POPs: `4 / 4` (Pune, Mumbai, Delhi, Bangalore).
-  - The **Traffic Distribution Doughnut Chart** showing regional distribution among edge servers with zero origin spill.
-- **Talking Points:**
-  > *"This operations console monitors a multi-region Content Delivery Network across India. Notice that under normal baseline load, 100% of traffic is served from the edge tier with zero costly fallback to the origin data center."*
+Point at: the sidebar card *How the router decides*, the KPI tiles, and the table *Where each region's traffic goes*.
 
 ---
 
-### STAGE 2: Network Topology & Node Telemetry
-- **What to show:**
-  - Click on the **Network Topology** view in the sidebar.
-  - Point out the 3 visual layers:
-    1. **Left:** 5 Client Regions (Pune, Mumbai, Delhi, Bangalore, Hyderabad).
-    2. **Center:** 4 Edge Server POPs (Pune Server 5k, Mumbai Server 6k, Delhi Server 4.5k, Bangalore Server 5k).
-    3. **Right:** Central Origin Data Center (Unlimited fallback).
-  - Point out the **animated dashed cyan flow lines** representing active bandwidth flow.
-  - **Click on Mumbai Server:** The right-hand **Inspector Drawer** slides open.
-  - Highlight the 4 parallel load bands:
-    - Band 1 (0–50% capacity): Cost 0 pts.
-    - Band 2 (50–75% capacity): Cost 6 pts.
-    - Band 3 (75–90% capacity): Cost 15 pts.
-    - Band 4 (90–100% capacity): Cost 60 pts.
-- **Talking Points:**
-  > *"In classical max-flow, servers have fixed capacities. In our model, we implemented convex load bands in the residual graph. As an edge server becomes congested, the marginal cost of routing through it increases piecewise from 0 to 6, 15, and 60 points, naturally encouraging the optimizer to load-balance across neighboring POPs."*
+## 2. Stability under normal traffic (~1 min)
+
+**Show:** the headline above the graph says **Routes kept**, and the *Decision trace* in the sidebar collapses these
+into "Routes kept for N ticks".
+
+**Say:** "Demand changes by 1-2 % each second. Every tick the C++ engine computes the best plan *and* the best plan
+that keeps the current routes. If keeping the routes costs at most 3 % more, we keep them - changing routes for a
+tiny saving would cause unnecessary churn."
 
 ---
 
-### STAGE 3: Traffic Routing Studio & Algorithmic Rationale
-- **What to show:**
-  - Select **Min-Cost Max-Flow (MCMF)** from the Algorithm Strategy dropdown.
-  - Click **"Run Traffic Router"**.
-  - Show the solve time in microseconds (e.g., `0.045 ms / 45 μs`).
-  - Scroll through the **Computed Allocation Breakdown Table** showing exact flows:
-    - `Pune -> Pune Server`: 2,500 req/s @ 9.5 pts
-    - `Mumbai -> Mumbai Server`: 3,500 req/s @ 7.5 pts
-    - `Delhi -> Delhi Server`: 2,000 req/s @ 10.5 pts
-    - `Bangalore -> Bangalore Server`: 2,500 req/s @ 8.9 pts
-    - `Hyderabad -> Pune Server` and `Bangalore Server` (traffic split across closest low-cost neighbors).
-  - Read the **Algorithmic Rationale Box**: Explains how Johnson vertex potentials eliminate negative residual cycles so that Dijkstra runs in $O(E \log V)$.
-- **Talking Points:**
-  > *"Because reverse edges in the residual flow graph have negative costs $(-c)$, standard Dijkstra cannot be used directly. Instead of using the slow Bellman-Ford algorithm in $O(V \cdot E)$ for every augmentation, we maintain Johnson dual vertex potentials $\pi(u)$. This transforms all reduced edge costs $c^\pi(u, v) = c(u, v) + \pi(u) - \pi(v) \ge 0$, allowing us to use Dijkstra's min-priority queue in $O(E \log V)$."*
+## 3. Server outage and recovery (~3 min)  <- main demo
+
+1. Switch on **Auto-pause** (toolbar under the graph).
+2. Scenario: **Server outage and recovery (Delhi)** -> **Run**.
+3. After ~4 ticks Delhi Server fails and the simulation **pauses by itself**. The card turns amber
+   ("PAUSED AT TICK #n") and the sidebar shows a short summary with **Open inspector →**. Click it: the
+   **Inspect decision** page opens for that exact tick (its own URL, e.g. `#/inspect/14`).
+
+**Show:** Delhi Server is red ("FAILED · capacity 0"); Delhi's traffic now flows to Mumbai Server and Pune Server.
+On the Inspect page read the **Decision** tab:
+
+* *What changed:* Delhi Server failed (4,500 -> 0 req/s).
+* *What did the router do:* stopped using Delhi Server, started using Mumbai and Pune servers (with volumes).
+* *Why:* a failed server's edges get capacity 0 in the flow graph, so Dijkstra cannot find paths through it;
+  the new routes are the next cheapest (link costs shown).
+* *Result:* cost and latency before -> after, and nothing dropped.
+
+4. Walk through the algorithm (next section), then press **Back to live** (it resumes the simulation). At scenario tick 20 Delhi recovers,
+   it pauses again, and traffic moves back because the local route is cheapest again.
+
+You can also press **Inspect** in the toolbar, or click any line in the *Decision trace*, to pause and
+open the Inspect page for that tick. **‹ Older / Newer ›** move between recorded ticks.
 
 ---
 
-### STAGE 4: Algorithm Benchmark Comparison
-- **What to show:**
-  - Navigate to **Algorithm Benchmarks**.
-  - Review the comparative matrix showing **MCMF vs Round Robin vs Nearest Server vs Greedy Cost**.
-  - Highlight:
-    - **Round Robin:** Cyclic fair share without latency awareness $\implies$ Higher latency (~20 ms) and higher cost (~32 pts).
-    - **Nearest Server:** Greedily picks lowest latency $\implies$ Low latency (~6 ms) but causes early server saturation and higher load band costs (~15.1 pts).
-    - **Min-Cost Max-Flow:** Achieves the global mathematical optimum (~14.2 pts) with balanced server utilization.
-  - Review the comparative bar charts for Cost and Latency.
-- **Talking Points:**
-  > *"Heuristics like Nearest Server or Greedy Cost make locally optimal decisions that saturate nearest servers into high-cost bands. MCMF evaluates the global convex cost surface and finds the Pareto-optimal trade-off between latency, bandwidth expense, and server congestion."*
+## 4. Inside the algorithm (~4 min)
+
+On the Inspect page use the player under the graph (**⏮ ‹ Prev ▶ Play Next › ⏭**, the slider, or the arrow keys).
+The graph shows that step of the real C++ run: edges show `flow / capacity`, the chosen path is highlighted, and
+nodes show Dijkstra distances (`d = ...`) or potentials (`π = ...`). The **Algorithm steps** tab explains the step.
+
+1. **Graph init** - S -> regions (capacity = demand) -> servers (capacity = link bandwidth, cost = link cost)
+   -> T (4 load bands per server), plus the Origin fallback. Every edge has a reverse edge (capacity 0, cost -c).
+2. **Path search** - Dijkstra finds the cheapest S -> T path using reduced costs `c'(u,v) = c(u,v) + π(u) - π(v)`,
+   which are never negative, so Dijkstra is valid even with reverse edges.
+3. **Flow augment** - pushes the bottleneck amount along that path; the result table shows every edge's flow and
+   remaining room before -> after, with the bottleneck edge marked.
+4. **Potential update** - `π(v) += d(v)` keeps all reduced costs >= 0 for the next search.
+5. Repeat until all demand is routed -> **termination** with the total cost.
+
+Every step answers the four viva questions: what is happening, why it is needed, the result, what happens next.
+
+**Best moment for reverse edges:** run **Network congestion (Pune link)** with auto-pause on. Around step 29-30 the
+path is `S -> Hyderabad -> Pune Server -> Mumbai -> Mumbai Server -> T`; the Pune Server -> Mumbai segment is drawn
+in amber: the algorithm *undoes* part of an earlier choice so Hyderabad can use Pune Server.
+
+The **Route costs** tab shows, for each region, the cost formula of every possible destination at this instant, and
+the **Terms** tab explains every term using this instant's numbers.
+
+Optional: in **Algorithm steps** choose *Greedy Cost* under "Run this instant with" to replay the same instant with a
+baseline and see its (higher) cost.
 
 ---
 
-### STAGE 5: Live Failure & Surge Simulation Lab
-- **What to show:**
-  - Click on **Simulation Lab**.
-  - **Scenario 1: Delhi POP Outage**
-    - Click **Simulate** on *Delhi POP Outage*.
-    - A toast alert pops up: `Scenario 'delhi_failure' active! Flow recomputed.`
-    - Open **Network Topology**: *Delhi Server* turns RED (`Offline (Outage)`).
-    - Check the allocation table: Delhi regional traffic has been rerouted to Mumbai and Bangalore with zero dropped packets!
-  - **Scenario 2: Delhi POP Restored**
-    - Click **Simulate** on *Delhi POP Restored*.
-    - *Delhi Server* turns GREEN (`Online`), and traffic automatically rebalances.
-  - **Scenario 3: 24k Overcapacity Spike**
-    - Click **Simulate** on *Massive Overcapacity*.
-    - Total demand spikes to $24,000\text{ req/s}$, exceeding the edge fleet's $20,500\text{ req/s}$ limit.
-    - Show the KPI: **Origin Fallback Traffic = 3,500 req/s**.
-    - Show the dashed RED lines to Origin Central DC, proving that excess traffic spills safely to Origin rather than being dropped.
-  - Click **Reset to Normal** to restore nominal conditions.
-- **Talking Points:**
-  > *"Our Adaptive Router incorporates dynamic threshold replanning. When a server fails or demand spikes beyond the 10% threshold, the failure coordinator immediately updates the graph and recalculates flow within microseconds, ensuring zero unserved requests."*
+## 5. Compare algorithms (~2 min)
+
+Press **Compare algorithms** on the Inspect page (or use the top bar): all algorithms run on that same tick.
+
+**Say:** "All algorithms get exactly the same input. MCMF has the lowest cost. Greedy and Nearest Server fill the
+closest server first and overload it (see *Busiest server*). Round Robin ignores distance, so latency is high.
+Edmonds-Karp maximises flow but ignores cost, so it is the most expensive."
 
 ---
 
-### STAGE 6: Demand Forecasting & Cache Knapsack Optimization
-- **What to show:**
-  - Navigate to **Forecast & Cache**.
-  - **Holt Linear Demand Forecast:**
-    - Select different regions (*Pune, Mumbai, Delhi, Bangalore, Hyderabad*).
-    - Observe the dynamic trend indicator (`EXPANDING (+12.5 req/s/period)`) and the dashed blue forecast projection curve.
-  - **0/1 Knapsack Cache Optimizer:**
-    - Switch the storage budget from `150 MB` to `350 MB` and `500 MB`.
-    - Watch the **Visual Memory Allocation Bar** re-segment in real time.
-    - In the table below, point out the **DP Decision** column: high popularity-to-size ratio assets (e.g. `application_bundle.js` ratio 9.5, `hero_banner.webp` ratio 11.6) are marked **CACHED AT EDGE**, while bulky low-value assets are assigned **ORIGIN BYPASS**.
-- **Talking Points:**
-  > *"To reduce edge-to-origin traffic, we implemented 0/1 Knapsack Dynamic Programming in $O(N \cdot W)$. Given a finite cache storage budget, it maximizes total popularity value. High-value javascript bundles and images are cached, elevating hit ratios to 98% and driving down routing costs."*
+## 6. More scenarios (pick 1-2 if time allows)
+
+| Scenario | What to point at |
+|---|---|
+| Network congestion (Pune link) | Pune -> Pune Server turns amber (+35 ms). Its cost rises from 9.5 to 44.5, so Pune users move to Mumbai Server. The server did *not* fail - the path just became expensive. |
+| Regional demand surge (Mumbai) | First "Routes kept" with a growing gap (e.g. 2.4 %), then "Rerouted" once the gap passes 3 %: Mumbai Server enters its expensive 75-100 % load band, so part of Mumbai goes to Pune Server. |
+| Edge capacity exhausted | Demand passes 20,500 req/s and the Origin Server turns red: "Edge capacity is exhausted: X req/s spill over to the Origin Server". Origin costs 177.5 per request, so it is used only for the overflow. |
+| Cache purge and warm-up | Cost jumps by ~60 % when the cache is purged, then falls as the hit ratio climbs; routes stay the same because every route's cost changes by the same amount. |
+| Cascading failure | Mumbai Server down + Pune surge: several reroutes and Origin fallback at once. |
+| Demand beyond total capacity | **The max-flow demo.** Pune + Mumbai servers fail and demand rises to ~17,400 req/s, but only 15,500 req/s can be carried (Delhi 4,500 + Bangalore 5,000 + Origin 6,000). Source S shows "X unserved", Origin shows "6,000 / 6,000 · FULL", the check *Maximum flow delivered* is ✓. On **Compare algorithms** every algorithm delivers the same 15,500 (MAX badge = Edmonds-Karp's maximum) and MCMF is the cheapest of them. |
+
+You can also inject events by hand with **Inject event** (toolbar): fail / recover a server, spike a region x2,
+add +35 ms congestion, or clear all injected events.
 
 ---
 
-### STAGE 7: System Audit Event Logs
-- **What to show:**
-  - Navigate to **Audit Event Logs**.
-  - Show the live timestamped audit trail of all previous actions (Routing runs, scenario injections, replanning triggers).
-  - Type `delhi` into the search bar: instantly filters to Delhi failure and recovery events.
-  - Switch severity filter to `WARN` or `ERROR` to demonstrate log categorization.
-- **Talking Points:**
-  > *"Every optimization decision, latency spike, and failover is captured in our structured event audit trail for forensic analysis and SLA monitoring."*
+## 7. Likely questions
 
----
+**Why Min-Cost Max-Flow and not just shortest path?**
+Shortest path sends each region to its cheapest server independently and ignores capacity. MCMF decides for all
+regions together, respects every capacity, and finds the cheapest way to deliver *all* traffic.
 
-## 4. Master Acceptance Demonstration: Complete Explainable Routing Pipeline
+**Why Johnson potentials?**
+Reverse edges have negative cost, and Dijkstra fails with negative edges. With potentials the reduced costs are
+non-negative, so Dijkstra (O(E log V) per search) can be used instead of Bellman-Ford (O(VE)).
 
-This 13-step demonstration fulfills the core project objective:
-> *"Show me what traffic arrived, what network conditions existed, what alternatives the system considered, what calculations the algorithm performed, and why it selected this final route."*
+**Why the reverse edges?**
+They let a later augmenting path "undo" part of an earlier choice. Greedy algorithms can't do this, which is why
+they end up more expensive.
 
-### Step-by-Step Demonstration Script:
+**Complexity?**
+Successive Shortest Path runs one Dijkstra per augmenting path: O(F x E log V) in the worst case, where F is the
+number of augmentations. Here a solve takes a few hundred microseconds (the C++ solve time is shown on the dashboard).
 
-1. **Start the Application:**
-   Run `run.bat` or `python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload`.
-   The FastAPI lifespan automatically initializes the C++ engine and starts the central simulation manager in normal mode.
-2. **Observe Changing Traffic Across All 5 Regions:**
-   Navigate to the **Operations Overview** or **Simulation & Algorithm Lab**.
-   Observe realistic traffic fluctuations streaming simultaneously across `Pune`, `Mumbai`, `Delhi`, `Bangalore`, and `Hyderabad`.
-3. **Pause Simulation at a Precise Timestamp:**
-   Click **Pause Simulation**. The simulation freezes on the exact tick (e.g. `Tick #14`, `00:14 elapsed`).
-4. **Open Routing Decision Center & Select Ingress Region:**
-   Click **Routing Decision Center** in the sidebar.
-   In the **Region Candidate Server Investigator**, click **Pune** (or Mumbai, Delhi, Bangalore, Hyderabad).
-5. **Inspect Regional Ingress Demand:**
-   The top banner displays Pune's exact ingress demand (e.g. `2,500 req/s`), edge fleet absorption (`2,500 req/s`, 100%), and origin spillover (`0 req/s`).
-6. **Compare All Available Candidate Servers Side-by-Side:**
-   The Candidate Matrix table displays Pune's connection to all 4 edge servers plus Origin:
-   - `Pune Server` (Local Edge POP)
-   - `Mumbai Server` (Neighboring West Edge POP)
-   - `Delhi Server` (North Edge POP)
-   - `Bangalore Server` (South Edge POP)
-   - `Origin Server` (Central Fallback DC)
-7. **Inspect Real-Time Network & Server Measurements:**
-   - **Health & Latency:** Physical latency (e.g., Pune $\to$ Pune Server = 5.0 ms, Mumbai = 12.0 ms, Delhi = 32.0 ms, Bangalore = 22.0 ms, Origin = 100.0 ms).
-   - **Link Bandwidth Capacity vs Remaining:** E.g., Pune link capacity 4,000 req/s, remaining bandwidth 1,500 req/s.
-   - **Server Fleet Capacity vs Existing Load:** E.g., Pune Server capacity 5,000 req/s, total fleet load 2,500 req/s.
-   - **Cache Hit Ratio ($H$):** E.g., Pune link $H = 85\%$.
-8. **Inspect Constraint Eligibility & Exclusion Reasons:**
-   - Eligible routes are marked with green `ELIGIBLE` badges.
-   - Saturated or offline servers are marked with red/amber badges displaying precise plain-English exclusion reasons (e.g., *"Server offline due to hardware outage"* or *"Server processing capacity completely saturated"*).
-9. **Verify Multi-Factor Routing Cost Formula Breakdown:**
-   Examine the exact mathematical formula displayed in the table:
-   $$C = \alpha \cdot L + \beta \cdot B + (1 - H) \cdot M$$
-   - Intermediate terms: $\alpha \cdot L = 1.0 \times 5.0 = 5.0$, $\beta \cdot B = 1.5 \times 1.0 = 1.5$, $(1 - H) \cdot M = (1 - 0.85) \times 20.0 = 3.0$
-   - Total Unit Cost: $5.0 + 1.5 + 3.0 = \$9.50/\text{req}$ (scaled integer: $950$).
-   - Notice that Pune Server ($9.50) is significantly cheaper than Mumbai ($17.80) or Origin ($177.50).
-10. **Follow Selected Algorithm Through the SVG Graph:**
-    Look at the **Interactive Graph Execution Visualizer** below the candidate table.
-    The candidate links from Pune are highlighted in cyan.
-    The selected augmenting path ($S \to \text{Pune} \to \text{Pune Server} \to T$) glows in electric emerald (`#00f5a0`).
-11. **Watch Flow Augmentation Animation:**
-    Click **Next Step** or **Play** in the trace controls:
-    Animated particles traverse the directed edges, bottleneck flow $\Delta f = 2,500\text{ req/s}$ is pushed, and residual capacity labels update in real time.
-12. **Observe Final Allocation Distribution:**
-    The candidate table's **Allocated Flow** column shows:
-    - `Pune Server`: $2,500\text{ req/s}$ ($100.0\%$, Total Cost: $\$23,750$)
-    - `Mumbai Server`: $0\text{ req/s}$
-    - `Delhi Server`: $0\text{ req/s}$
-    - `Bangalore Server`: $0\text{ req/s}$
-    - `Origin Server`: $0\text{ req/s}$
-13. **Explain Decision Rationale:**
-    Read the economic rationale narrative:
-    > *"Pune to Pune Server was selected because both the link bandwidth and edge server had sufficient available capacity, and its composite cost ($9.50/req) achieved the mathematical minimum among all candidate routes without exceeding load band limits."*
+**Where does the "Max-Flow" part matter if traffic is usually all delivered?**
+When demand exceeds what the network can carry. The Origin has a finite capacity (6,000 req/s), so in *Demand beyond
+total capacity* only 15,500 of ~17,400 req/s can be delivered. MCMF stops when no augmenting path is left, which
+means the delivered flow is the maximum flow (max-flow = min-cut; it equals Edmonds-Karp's result), and among all
+maximum flows it picks the cheapest. The C++ self-test checks this exact case (15,500 delivered, 1,900 unserved).
 
----
+**What are the load bands?**
+Each server's capacity is split into 4 parts with increasing cost (0, 6, 15, 60). This is a convex cost: the busier
+a server is, the more the next request costs, so MCMF spreads load instead of filling one server to 100 %.
 
-## 5. Evaluator Q&A Cheat Sheet
+**How do you avoid flapping routes?**
+The route-stability rule: keep current routes unless the optimal plan is more than 3 % cheaper, but always
+re-optimise immediately after a failure, recovery or congestion change.
 
-| Question | Short Winning Answer |
-| :--- | :--- |
-| **Why not just use Dijkstra without Johnson Potentials?** | *"When flow is augmented in residual networks, reverse edges have negative cost $(-c)$. Dijkstra assumes non-negative edge weights and fails with negative edges. Johnson potentials transform edge costs into reduced costs $c^\pi(u, v) \ge 0$, allowing Dijkstra's priority queue in $O(E \log V)$."* |
-| **How did you independently verify max flow?** | *"We implemented Edmonds-Karp with BFS in Phase 7. The Edmonds-Karp max flow matched our MCMF max flow to the exact decimal point (12,000 req/s), and the residual cut capacity confirmed the Max-Flow Min-Cut Theorem."* |
-| **How fast does the algorithm run?** | *"The C++ engine solves the complete multi-commodity flow graph in 20 to 90 microseconds ($0.02 - 0.09\text{ ms}$), enabling real-time adaptive routing at line rate."* |
-| **What happens if all edge servers fail?** | *"The graph includes high-cost fallback edges from regions to Origin Server. As demonstrated in Scenario 7, 100% of traffic safely falls back to Origin, ensuring 100% availability even in catastrophic disasters."* |
-
+**Is the data real?**
+The traffic is simulated, but every routing number on screen is the C++ engine's actual output for that tick,
+and the Inspector re-runs the engine on the frozen inputs and checks that it gets the same result.

@@ -7,7 +7,7 @@
 
 ## 1. Overview of Algorithms
 
-The Adaptive CDN Traffic Router employs a multi-tiered algorithmic architecture combining global network optimization, heuristic routing baselines, independent flow verification, dynamic programming cache optimization, and exponential smoothing demand forecasting.
+The Adaptive CDN Traffic Router employs a multi-tiered algorithmic architecture combining global network optimization, heuristic routing baselines, and independent max-flow / min-cut verification.
 
 ```
 +---------------------------------------------------------------------------------------------------+
@@ -16,8 +16,7 @@ The Adaptive CDN Traffic Router employs a multi-tiered algorithmic architecture 
 | Core Global Optimization           | Baseline Heuristic Routers       | Supporting DAA Algorithms |
 | - Min-Cost Max-Flow (SSP)          | - Round Robin                    | - Edmonds-Karp Max-Flow   |
 | - Johnson Potentials               | - Nearest Server (Min-Latency)   | - Min-Cut Bottleneck Part |
-| - Dijkstra with Fibonacci/Min-Heap | - Greedy Cost-Based              | - 0/1 Knapsack DP Cache   |
-|                                    |                                  | - Holt Linear Smoothing   |
+| - Dijkstra with binary min-heap    | - Greedy Cost-Based              |                           |
 +------------------------------------+----------------------------------+---------------------------+
 ```
 
@@ -157,23 +156,6 @@ Algorithm MinCostMaxFlow(G, S, T, targetFlow):
   4. Cut edges are forward edges with $u \in S_{\text{cut}}, v \in T_{\text{cut}}$ where $f(u, v) = u(u, v)$ (fully saturated).
 - **Edge-Fleet Separation:** Saturated links are categorized into edge transit bottlenecks and Origin fallback lines.
 
-### C. 0/1 Knapsack Dynamic Programming (Cache Optimization)
-- **Purpose:** Selects web assets for local edge cache storage $W$ (MB) to maximize hit popularity value.
-- **Recurrence Relation:**
-  $$dp[i][w] = \begin{cases} dp[i-1][w] & \text{if } \text{size}_i > w \\ \max(dp[i-1][w], dp[i-1][w - \text{size}_i] + \text{val}_i) & \text{if } \text{size}_i \le w \end{cases}$$
-- **Backtracking:** Optimal asset combination reconstructed in $O(N)$ by tracing table decisions from $dp[N][W]$.
-- **Time Complexity:** $O(N \cdot W)$. Space Complexity: $O(N \cdot W)$.
-
-### D. Holt Linear Exponential Smoothing (Demand Forecasting)
-- **Purpose:** Predicts future regional traffic demand from historical time series by separating base level $L_t$ and linear trend slope $T_t$.
-- **Formulas:**
-  $$\begin{aligned}
-  L_t &= \alpha y_t + (1 - \alpha)(L_{t-1} + T_{t-1}) \\
-  T_t &= \beta (L_t - L_{t-1}) + (1 - \beta) T_{t-1} \\
-  \hat{y}_{t+m} &= L_t + m \cdot T_t
-  \end{aligned}$$
-- **Time Complexity:** $O(T + m)$. Space Complexity: $O(T + m)$.
-
 ---
 
 ## 5. Algorithmic Complexity Comparison
@@ -186,6 +168,4 @@ Algorithm MinCostMaxFlow(G, S, T, targetFlow):
 | **Greedy Cost** | Heuristic Baseline | $O(R \cdot S \log S)$ | $O(R \cdot S)$ | Myopic (Static Cost Heuristic) |
 | **Edmonds-Karp** | Independent Verification | $O(V \cdot E^2)$ | $O(V + E)$ | **Globally Optimal (Max Flow)** |
 | **Minimum Cut** | Bottleneck Detection | $O(V + E)$ | $O(V)$ | **Exact Minimum Cut** |
-| **0/1 Knapsack DP** | Cache Placement | $O(N \cdot W)$ | $O(N \cdot W)$ | **Globally Optimal (Integer DP)** |
-| **Holt Forecasting**| Trend Prediction | $O(T + m)$ | $O(T + m)$ | Analytical Smoothing |
 

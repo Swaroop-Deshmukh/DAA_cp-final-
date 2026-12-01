@@ -39,7 +39,8 @@ NetworkLink::NetworkLink(const std::string& reg, const std::string& srv, double 
       congestionLatencyMs(0.0),
       bandwidthCost(cost),
       bandwidthCapacity(bwCapacity),
-      cacheHitRatio(hitRatio) {}
+      cacheHitRatio(hitRatio),
+      enabled(true) {}
 
 double NetworkLink::getEffectiveLatency() const {
     return baseLatencyMs + congestionLatencyMs;
