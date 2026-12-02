@@ -66,6 +66,7 @@ python -m pytest backend/tests -q              # backend + engine integration
 | File | Contents |
 |---|---|
 | [docs/final-demo-guide.md](docs/final-demo-guide.md) | step-by-step presentation script + likely questions |
+| [docs/worked-example.md](docs/worked-example.md) | one real decision traced step by step (all 13 augmenting paths) + syllabus mapping |
 | [docs/continuous-simulation.md](docs/continuous-simulation.md) | traffic model, scenarios, route-stability rule, cost model, live API |
 | [docs/algorithms.md](docs/algorithms.md) | MCMF, Johnson potentials, baselines, Edmonds-Karp, complexity |
 | [docs/routing-decision-inspector.md](docs/routing-decision-inspector.md) | pause & explain: how a frozen instant is explained |
